@@ -2,7 +2,15 @@ rootProject.name = "tessera"
 
 pluginManagement {
     repositories {
-        maven("https://maven.fabricmc.net/") { name = "fabric" }
+        exclusiveContent {
+            forRepository {
+                maven("https://maven.fabricmc.net/") { name = "fabric" }
+            }
+            filter {
+                includeGroupAndSubgroups("net.fabricmc")
+                includeGroup("fabric-loom")
+            }
+        }
         gradlePluginPortal()
     }
 }

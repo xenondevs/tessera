@@ -20,6 +20,7 @@ workflows:
         - 'bytez1337/setup-mise@v1.0.0'
     '.github/workflows/ci.yml':
         - 'actions/checkout@v7.0.1'
+        - 'bytez1337/setup-mise@v1.0.0'
         - 'bytez1337/setup-rustup@v1.29.3'
         - 'swatinem/rust-cache@v2.9.3'
     '.github/workflows/release.yml':

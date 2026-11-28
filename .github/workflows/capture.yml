@@ -1,14 +1,14 @@
 name: capture
 
 on:
-  release:
-    types: [ published ]
+  push:
+    tags:
+      - 'capture-*'
 
 permissions: {}
 
 jobs:
   jar:
-    if: ${{ startsWith(github.ref_name, 'capture-') }}
     runs-on: ubuntu-26.04
     permissions:
       contents: read
@@ -82,4 +82,9 @@ jobs:
       - name: GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY"
+        run: >
+          gh release create "$GITHUB_REF_NAME" dist/*
+          --repo "$GITHUB_REPOSITORY"
+          --verify-tag
+          --title "Tessera Capture Mods ${GITHUB_REF_NAME#capture-}"
+          --generate-notes

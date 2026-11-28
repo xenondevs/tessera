@@ -3,15 +3,16 @@ name: release
 # If renamed, update manifest's Sigstore bundle verification. Currently verifies against this file's identity:
 #   https://github.com/xenondevs/tessera/.github/workflows/release.yml@refs/tags/*
 on:
-  release:
-    types: [ published ]
+  push:
+    tags:
+      - '[0-9]*'
+      - 'v[0-9]*'
 
 permissions: {}
 
 jobs:
   # Built inside manylinux_2_28 to link against older glibc for older platforms
   build-linux:
-    if: ${{ !startsWith(github.ref_name, 'capture-') }}
     strategy:
       fail-fast: true
       matrix:
@@ -68,7 +69,6 @@ jobs:
           if-no-files-found: error
 
   build:
-    if: ${{ !startsWith(github.ref_name, 'capture-') }}
     strategy:
       fail-fast: true
       matrix:
@@ -329,4 +329,9 @@ jobs:
       - name: GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY"
+        run: >
+          gh release create "$GITHUB_REF_NAME" dist/*
+          --repo "$GITHUB_REPOSITORY"
+          --verify-tag
+          --title "Tessera ${GITHUB_REF_NAME#v}"
+          --generate-notes

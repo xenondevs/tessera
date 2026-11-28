@@ -39,7 +39,7 @@
         },
         {
             "matchPackageNames": ["/^net\\.fabricmc/", "/^net\\.neoforged/"],
-            "minimumReleaseAge": null
+            "minimumReleaseAge": "2 days"
         },
         { "matchPackageNames": ["/^net\\.fabricmc/"], "registryUrls": ["https://maven.fabricmc.net/"] },
         {

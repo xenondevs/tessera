@@ -8,6 +8,10 @@ members = [
     "tessera-capture",
 ]
 
+[workspace.package]
+license = "MIT"
+publish = false
+
 [profile.release]
 lto = "fat"
 codegen-units = 1

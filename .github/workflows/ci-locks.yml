@@ -2,14 +2,8 @@ name: ci-locks
 
 on:
   pull_request:
-    paths: &locks
-      - '.github/workflows/**'
-      - '.github/scripts/**'
-      - 'mise.toml'
-      - 'mise.lock'
   push:
     branches: [master]
-    paths: *locks
 
 permissions:
   contents: read

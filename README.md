@@ -74,5 +74,13 @@ tessera = { git = "https://github.com/xenondevs/tessera", tag = "0.1.2" }
 
 ## Attestation
 
-To prevent supply chain attacks, every Tessera jar ships with a list of allowed hashes for each native library variant it could use. Each of those natives and the jar itself are attested via GitHub which allows you to verify those files were actually built in GitHub actions. To verify a file from an official release, use the gh cli: `gh attestation verify --owner xenondevs <file>` or check out https://github.com/xenondevs/tessera/attestations.  
+To prevent supply chain attacks, every Tessera jar ships with a list of allowed hashes for each native library variant it could use. Each of those natives and the jar itself are attested via GitHub which allows you to verify those files were actually built in GitHub actions. To verify a file from an official release, use the gh cli:
+
+```sh
+gh attestation verify <file> --repo xenondevs/tessera \
+  --signer-workflow xenondevs/tessera/.github/workflows/release.yml \
+  --source-ref refs/tags/<version>
+```
+
+or check out https://github.com/xenondevs/tessera/attestations.  
 All [workflow actions](https://github.com/xenondevs/tessera/blob/master/.github/workflows/actions.lock) + [dependencies](https://github.com/xenondevs/tessera/blob/master/native/Cargo.lock) are also hash pinned including shipped [gradle](https://github.com/xenondevs/tessera/blob/master/gradle/wrapper/gradle-wrapper.properties#L3) [dependencies and plugins](https://github.com/xenondevs/tessera/blob/master/gradle/verification-metadata.xml).
