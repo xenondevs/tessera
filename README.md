@@ -33,7 +33,7 @@ Each library version only targets a specific Minecraft version in order to keep 
 
 | Minecraft version    | Tessera version   |
 |----------------------|-------------------|
-| `26.3`               | `0.1.2`           |
+| `26.3`               | `0.1.3`           |
 
 ## Gradle/Maven/Cargo
 
@@ -46,7 +46,7 @@ maven {
     url = uri("https://repo.xenondevs.xyz/releases")
 }
 // ...
-implementation("xyz.xenondevs.tessera:tessera:0.1.2")
+implementation("xyz.xenondevs.tessera:tessera:0.1.3")
 ```
 
 ### Maven
@@ -60,7 +60,7 @@ implementation("xyz.xenondevs.tessera:tessera:0.1.2")
 <dependency>
   <groupId>xyz.xenondevs.tessera</groupId>
   <artifactId>tessera</artifactId>
-  <version>0.1.2</version>
+  <version>0.1.3</version>
 </dependency>
 ```
 
@@ -69,7 +69,7 @@ implementation("xyz.xenondevs.tessera:tessera:0.1.2")
 **Tessera is currently not published to crates.io, so you will need to point to the repo**
 
 ```toml
-tessera = { git = "https://github.com/xenondevs/tessera", tag = "0.1.2" }
+tessera = { git = "https://github.com/xenondevs/tessera", tag = "0.1.3" }
 ```
 
 ## Attestation
