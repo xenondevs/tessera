@@ -86,7 +86,8 @@ impl ScreenQuad {
         }
     }
 
-    pub(crate) fn rescale(&mut self, rescale: Rescale) {
+    /// Returns false if snapping collapsed the quad
+    pub(crate) fn rescale(&mut self, rescale: Rescale) -> bool {
         let corner = |offset: [f32; 2]| {
             let moved = rescale.apply([self.origin[0] + offset[0], self.origin[1] + offset[1]]);
             [subpixel_snap(moved[0]), subpixel_snap(moved[1])]
@@ -97,6 +98,9 @@ impl ScreenQuad {
         let edge_u = [end_u[0] - origin[0], end_u[1] - origin[1]];
         let edge_v = [end_v[0] - origin[0], end_v[1] - origin[1]];
         let inv_det = 1.0 / (edge_u[0] * edge_v[1] - edge_u[1] * edge_v[0]);
+        if !inv_det.is_finite() {
+            return false;
+        }
         self.origin = origin;
         self.edges = [edge_u, edge_v];
         self.inverse = [
@@ -105,6 +109,7 @@ impl ScreenQuad {
             -edge_u[1] * inv_det,
             edge_u[0] * inv_det,
         ];
+        true
     }
 }
 
@@ -278,21 +283,21 @@ pub fn normal_matrix(mat: Mat3) -> Mat3 {
 
 /// [ref](https://mcsrc.dev/1/26.2/net/minecraft/core/BlockMath#L13)
 fn uv_local_to_global(dir: Direction) -> Mat3 {
-    const H: f32 = std::f32::consts::FRAC_PI_2;
     match dir {
-        Direction::North => Mat3::from_rotation_y(std::f32::consts::PI),
-        Direction::East => Mat3::from_rotation_y(H),
+        Direction::North => rot_y(Quadrant::R180),
+        Direction::East => rot_y(Quadrant::R270),
         Direction::South => Mat3::identity(),
-        Direction::West => Mat3::from_rotation_y(-H),
-        Direction::Up => Mat3::from_rotation_x(-H),
-        Direction::Down => Mat3::from_rotation_x(H),
+        Direction::West => rot_y(Quadrant::R90),
+        Direction::Up => rot_x(Quadrant::R90),
+        Direction::Down => rot_x(Quadrant::R270),
     }
 }
 
 fn uv_lock_matrix(state_mat: Mat3, face: Direction) -> Option<Mat3> {
     let action = state_mat * uv_local_to_global(face);
     let new_side = closest_direction(action * Vec3::unit_z())?;
-    Some((uv_local_to_global(new_side).inversed() * action).inversed())
+    // pure rotations, so inverse == transpose
+    Some(action.transposed() * uv_local_to_global(new_side))
 }
 
 /// [order ref](https://mcsrc.dev/2/26.2/net/minecraft/client/resources/model/cuboid/CuboidFace#L76)

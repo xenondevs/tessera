@@ -23,7 +23,7 @@ fn multiply(texels: &mut [u8], tint: u32) {
         return;
     }
     let [ta, tr, tg, tb] = tint.to_be_bytes();
-    let multiply = |ch: u8, t: u8| ((ch as u16 * t as u16) / 255) as u8;
+    let multiply = |ch: u8, t: u8| ((ch as u16 * t as u16 + 127) / 255) as u8;
     // ugly but llvm vectorizes this to 32 pixels per iteration on znver4
     // https://godbolt.org/z/Txvsevzav
     for texel in texels.as_chunks_mut::<4>().0 {
@@ -39,7 +39,7 @@ fn multiply_texel(texel: [u8; 4], tint: u32) -> [u8; 4] {
     }
     let [ta, tr, tg, tb] = tint.to_be_bytes();
     let [r, g, b, a] = texel;
-    let multiply = |ch: u8, t: u8| ((ch as u16 * t as u16) / 255) as u8;
+    let multiply = |ch: u8, t: u8| ((ch as u16 * t as u16 + 127) / 255) as u8;
     [multiply(r, tr), multiply(g, tg), multiply(b, tb), multiply(a, ta)]
 }
 
@@ -52,12 +52,12 @@ fn overlay(src: Rgba<u8>, dst: Rgba<u8>) -> Rgba<u8> {
     if src_alpha == 0 {
         return dst;
     }
-    let bg_alpha = dst.0[3] as u32 * (255 - src_alpha) / 255;
+    let bg_alpha = (dst.0[3] as u32 * (255 - src_alpha) + 127) / 255;
     let alpha = src_alpha + bg_alpha;
     if alpha == 0 {
         return Rgba([0, 0, 0, 0]);
     }
-    let blend = |src: u8, dst: u8| ((src as u32 * src_alpha + dst as u32 * bg_alpha) / alpha) as u8;
+    let blend = |src: u8, dst: u8| ((src as u32 * src_alpha + dst as u32 * bg_alpha + alpha / 2) / alpha) as u8;
     Rgba([
         blend(src.0[0], dst.0[0]),
         blend(src.0[1], dst.0[1]),

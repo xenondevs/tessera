@@ -249,10 +249,10 @@ impl Renderer {
         Ok(rasterize::render_image(size, size, &mut quads, depth))
     }
 
-    fn frame(quads: &mut [ScreenQuad], size: u32, framing: Framing) {
+    fn frame(quads: &mut Vec<ScreenQuad>, size: u32, framing: Framing) {
         if let Framing::Fit { margin } = framing {
             let rescale = Rescale::fit(quads, size as f32, margin);
-            quads.iter_mut().for_each(|quad| quad.rescale(rescale));
+            quads.retain_mut(|quad| quad.rescale(rescale));
         }
     }
 

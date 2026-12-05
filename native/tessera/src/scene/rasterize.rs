@@ -262,17 +262,21 @@ impl<F: Fn(usize) -> u32> Source for TexturedSource<F> {
 }
 
 #[inline(always)]
-fn modulate(texel: u32, k: [u32; 3]) -> u32 {
+fn modulate<const PREMUL: bool>(texel: u32, k: [u32; 3]) -> u32 {
     let [r, g, b, a] = texel.to_le_bytes();
-    u32::from_le_bytes([
-        ((r as u32 * k[0] + 0x8000) >> 16) as u8,
-        ((g as u32 * k[1] + 0x8000) >> 16) as u8,
-        ((b as u32 * k[2] + 0x8000) >> 16) as u8,
-        a,
-    ])
+    let channel = |c: u8, k: u32| {
+        let shaded = (c as u32 * k + 0x8000) >> 16;
+        if PREMUL {
+            let p = shaded * a as u32 + 128;
+            ((p + (p >> 8)) >> 8) as u8
+        } else {
+            shaded as u8
+        }
+    };
+    u32::from_le_bytes([channel(r, k[0]), channel(g, k[1]), channel(b, k[2]), a])
 }
 
-/// `RECIPROCAL[a] = floor(2^24 / a) + 1`, so `x * RECIPROCAL[a] >> 24 == x / a` for every `x <= 255 * a`
+/// `RECIPROCAL[a] = floor(2^24 / a) + 1`, exact for `x / a` with `x <= 255 * a + a / 2`
 static RECIPROCAL: [u32; 256] = {
     let mut table = [0; 256];
     let mut a = 1;
@@ -283,32 +287,55 @@ static RECIPROCAL: [u32; 256] = {
     table
 };
 
+/// Premultiplied src-over (`src + dst * (1 - src_a)`), two channels per u32 lane
 #[inline(always)]
 fn over(src: u32, dst: u32) -> u32 {
-    let [sr, sg, sb, sa] = src.to_le_bytes();
-    let [dr, dg, db, da] = dst.to_le_bytes();
-    let sa = sa as u32;
-    let behind = da as u32 * (255 - sa) / 255;
-    let alpha = sa + behind;
-    let reciprocal = RECIPROCAL[alpha as usize & 0xFF] as u64;
-    let blend = |src: u8, dst: u8| (((src as u32 * sa + dst as u32 * behind) as u64 * reciprocal) >> 24) as u8;
-    let blended = u32::from_le_bytes([blend(sr, dr), blend(sg, dg), blend(sb, db), alpha as u8]);
-    if sa == 0 { dst } else { blended }
+    const LO: u32 = 0x00FF00FF;
+    let inv = 255 - (src >> 24);
+    let rb = (dst & LO) * inv + 0x00800080;
+    let rb = ((rb + ((rb >> 8) & LO)) >> 8) & LO;
+    let ga = ((dst >> 8) & LO) * inv + 0x00800080;
+    let ga = (ga + ((ga >> 8) & LO)) & !LO;
+    src + (rb | ga)
+}
+
+fn unpremultiply(colors: &mut [u32]) {
+    let pixel = |p: u32| {
+        let [r, g, b, a] = p.to_le_bytes();
+        let (a32, reciprocal) = (a as u32, RECIPROCAL[a as usize] as u64);
+        let straight = |c: u8| (((c as u32 * 255 + a32 / 2) as u64 * reciprocal) >> 24) as u8;
+        u32::from_le_bytes([straight(r), straight(g), straight(b), a])
+    };
+
+    let (chunks, rest) = colors.as_chunks_mut::<16>();
+    // alpha 0 is all zeros and alpha 255 is already straight
+    let skip = |p: &u32| (p >> 24).wrapping_sub(1) >= 254;
+    for chunk in chunks {
+        if !chunk.iter().all(skip) {
+            chunk.iter_mut().for_each(|p| *p = pixel(*p));
+        }
+    }
+    rest.iter_mut().for_each(|p| *p = pixel(*p));
 }
 
 #[inline(always)]
 fn bbox(quad: &ScreenQuad, width: u32, height: u32) -> (i32, i32, i32, i32) {
+    // triangles have no (1, 1) corner
+    let opposite = |axis: usize| match quad.kind {
+        QuadKind::Parallelogram => quad.origin[axis] + quad.edges[0][axis] + quad.edges[1][axis],
+        QuadKind::Triangle => quad.origin[axis],
+    };
     let xs = [
         quad.origin[0],
         quad.origin[0] + quad.edges[0][0],
         quad.origin[0] + quad.edges[1][0],
-        quad.origin[0] + quad.edges[0][0] + quad.edges[1][0],
+        opposite(0),
     ];
     let ys = [
         quad.origin[1],
         quad.origin[1] + quad.edges[0][1],
         quad.origin[1] + quad.edges[1][1],
-        quad.origin[1] + quad.edges[0][1] + quad.edges[1][1],
+        opposite(1),
     ];
 
     let min_x = xs.iter().cloned().fold(f32::INFINITY, f32::min).floor().max(0.0) as i32;
@@ -319,7 +346,11 @@ fn bbox(quad: &ScreenQuad, width: u32, height: u32) -> (i32, i32, i32, i32) {
     (min_x, min_y, max_x, max_y)
 }
 
-fn rasterize<P: Pass, C: Coverage, const DEPTH: bool>(out: &mut Canvas, shaded: &mut Vec<u32>, quad: &ScreenQuad) {
+fn rasterize<P: Pass, C: Coverage, const DEPTH: bool, const PREMUL: bool>(
+    out: &mut Canvas,
+    shaded: &mut Vec<u32>,
+    quad: &ScreenQuad,
+) {
     let bounds @ (min_x, min_y, max_x, max_y) = bbox(quad, out.width, out.height);
     if min_x >= max_x || min_y >= max_y {
         return;
@@ -332,7 +363,7 @@ fn rasterize<P: Pass, C: Coverage, const DEPTH: bool>(out: &mut Canvas, shaded: 
         shaded.extend(
             source
                 .iter()
-                .map(|texel| modulate(u32::from_le_bytes(*texel), color_factors)),
+                .map(|texel| modulate::<PREMUL>(u32::from_le_bytes(*texel), color_factors)),
         );
         if P::BRANCHLESS && BRANCHLESS_SPANS {
             fill_branchless::<P, C, DEPTH, u32>(out, quad, bounds, shaded, |texel| texel);
@@ -342,10 +373,11 @@ fn rasterize<P: Pass, C: Coverage, const DEPTH: bool>(out: &mut Canvas, shaded: 
         }
     } else if P::BRANCHLESS && BRANCHLESS_SPANS {
         fill_branchless::<P, C, DEPTH, [u8; 4]>(out, quad, bounds, source, |texel| {
-            modulate(u32::from_le_bytes(texel), color_factors)
+            modulate::<PREMUL>(u32::from_le_bytes(texel), color_factors)
         });
     } else {
-        let lookup = |texel: usize| modulate(u32::from_le_bytes(*unsafe { source.get_unchecked(texel) }), color_factors);
+        let lookup =
+            |texel: usize| modulate::<PREMUL>(u32::from_le_bytes(*unsafe { source.get_unchecked(texel) }), color_factors);
         fill::<P, C, DEPTH>(out, quad, bounds, &TexturedSource::new(quad, lookup));
     }
 }
@@ -362,7 +394,11 @@ fn window(start: f32, step: f32, n: i32) -> (i32, i32) {
     } else {
         (cross_hi, cross_lo)
     };
-    ((enter as i32 - 1).max(0), (exit as i32 + 2).min(n))
+    // saturate padding to match saturating float-to-int cast
+    (
+        (enter as i32).saturating_sub(1).max(0),
+        (exit as i32).saturating_add(2).min(n),
+    )
 }
 
 struct Span {
@@ -540,7 +576,8 @@ fn fill<P: Pass, C: Coverage, const DEPTH: bool>(
     }
 }
 
-fn draw(out: &mut Canvas, shaded: &mut Vec<u32>, quad: &ScreenQuad, depth: bool) {
+#[inline(never)] // regalloc pressure
+fn draw<const PREMUL: bool>(out: &mut Canvas, shaded: &mut Vec<u32>, quad: &ScreenQuad, depth: bool) {
     if let Shader::EndPortal(portal) = &quad.shader {
         let bounds = bbox(quad, out.width, out.height);
         let source = portal.as_source(out);
@@ -552,10 +589,10 @@ fn draw(out: &mut Canvas, shaded: &mut Vec<u32>, quad: &ScreenQuad, depth: bool)
     macro_rules! with_pass {
         ($pass:ty) => {
             match (quad.kind, depth) {
-                (QuadKind::Parallelogram, true) => rasterize::<$pass, Parallelogram, true>(out, shaded, quad),
-                (QuadKind::Parallelogram, false) => rasterize::<$pass, Parallelogram, false>(out, shaded, quad),
-                (QuadKind::Triangle, true) => rasterize::<$pass, Triangle, true>(out, shaded, quad),
-                (QuadKind::Triangle, false) => rasterize::<$pass, Triangle, false>(out, shaded, quad),
+                (QuadKind::Parallelogram, true) => rasterize::<$pass, Parallelogram, true, PREMUL>(out, shaded, quad),
+                (QuadKind::Parallelogram, false) => rasterize::<$pass, Parallelogram, false, PREMUL>(out, shaded, quad),
+                (QuadKind::Triangle, true) => rasterize::<$pass, Triangle, true, PREMUL>(out, shaded, quad),
+                (QuadKind::Triangle, false) => rasterize::<$pass, Triangle, false, PREMUL>(out, shaded, quad),
             }
         };
     }
@@ -565,13 +602,28 @@ fn draw(out: &mut Canvas, shaded: &mut Vec<u32>, quad: &ScreenQuad, depth: bool)
         PassKind::Cutout(AlphaCutout::Visible) => with_pass!(Cutout<1>),
         PassKind::Cutout(AlphaCutout::Tenth) => with_pass!(Cutout<26>),
         PassKind::Cutout(AlphaCutout::Half) => with_pass!(Cutout<128>),
-        PassKind::Translucent => with_pass!(Translucent),
+        PassKind::Translucent if PREMUL => with_pass!(Translucent),
+        PassKind::Translucent => unreachable!("translucent quad on a straight canvas"),
     }
 }
 
-pub fn render(out: &mut Canvas, quads: &mut [ScreenQuad], depth: bool) {
-    let near = |quad: &ScreenQuad| quad.origin_depth + quad.depth_gradient[0].min(0.0) + quad.depth_gradient[1].min(0.0);
-    let far = |q: &ScreenQuad| q.origin_depth + q.depth_gradient[0].max(0.0) + q.depth_gradient[1].max(0.0);
+pub(crate) fn render(out: &mut Canvas, quads: &mut [ScreenQuad], depth: bool) {
+    let near = |q: &ScreenQuad| {
+        let [ds, dt] = q.depth_gradient;
+        q.origin_depth
+            + match q.kind {
+                QuadKind::Parallelogram => ds.min(0.0) + dt.min(0.0),
+                QuadKind::Triangle => ds.min(dt).min(0.0),
+            }
+    };
+    let far = |q: &ScreenQuad| {
+        let [ds, dt] = q.depth_gradient;
+        q.origin_depth
+            + match q.kind {
+                QuadKind::Parallelogram => ds.max(0.0) + dt.max(0.0),
+                QuadKind::Triangle => ds.max(dt).max(0.0),
+            }
+    };
     let rank = |q: &ScreenQuad| match q.pass {
         PassKind::Opaque => 0,
         PassKind::Cutout(_) => 1,
@@ -585,9 +637,17 @@ pub fn render(out: &mut Canvas, quads: &mut [ScreenQuad], depth: bool) {
         })
     });
 
+    let premul = quads.iter().any(|q| q.pass == PassKind::Translucent);
     let mut shaded = Vec::new();
-    for quad in quads.iter() {
-        draw(out, &mut shaded, quad, depth);
+    if premul {
+        for quad in quads.iter() {
+            draw::<true>(out, &mut shaded, quad, depth);
+        }
+        unpremultiply(out.color);
+    } else {
+        for quad in quads.iter() {
+            draw::<false>(out, &mut shaded, quad, depth);
+        }
     }
 }
 
