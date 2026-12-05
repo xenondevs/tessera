@@ -619,7 +619,7 @@ dependencies = [
 
 [[package]]
 name = "tessera"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "dashmap",
  "foldhash",
@@ -642,7 +642,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-capture"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "prettyplease",
  "proc-macro2",
@@ -655,7 +655,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-derive"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "quote",
  "syn",
@@ -663,7 +663,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-ffi"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "image",
  "mimalloc",
