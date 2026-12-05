@@ -3,6 +3,7 @@ use super::quad::ScreenQuad;
 use super::shade::fixed_factors;
 use crate::resource::texture::sprite::Blend;
 use image::RgbaImage;
+use std::cell::RefCell;
 use std::sync::Arc;
 
 /// One texel in fixed-point 32.32 format
@@ -11,6 +12,9 @@ const FIXED_ONE: f64 = (1u64 << 32) as f64;
 /// The span loop only vectorizes where the texel fetch can become a vec gather
 const BRANCHLESS_SPANS: bool = cfg!(any(target_feature = "avx2", target_feature = "sve"));
 
+/// Max size of reained depth buffers in pixels (1024^2)
+const RETAINED_DEPTH: usize = 1 << 20;
+
 pub struct Canvas<'a> {
     pub width: u32,
     pub height: u32,
@@ -18,18 +22,34 @@ pub struct Canvas<'a> {
     pub depth: &'a mut [f32],
 }
 
+thread_local! {
+    static DEPTH_BUFFER: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
+}
+
 pub fn render_image(width: u32, height: u32, quads: &mut [ScreenQuad], depth: bool) -> RgbaImage {
     let len = (width * height) as usize;
-    let mut depth_buffer = if depth { vec![f32::INFINITY; len] } else { Vec::new() };
+    if !depth || len > RETAINED_DEPTH {
+        let mut depth_buffer = if depth { vec![f32::INFINITY; len] } else { Vec::new() };
+        return render_into(width, height, quads, depth, &mut depth_buffer);
+    }
+    DEPTH_BUFFER.with_borrow_mut(|depth_buffer| {
+        depth_buffer.clear();
+        depth_buffer.resize(len, f32::INFINITY);
+        render_into(width, height, quads, depth, depth_buffer)
+    })
+}
+
+fn render_into(width: u32, height: u32, quads: &mut [ScreenQuad], depth: bool, depth_buffer: &mut [f32]) -> RgbaImage {
+    let len = (width * height) as usize;
     let mut image = RgbaImage::new(width, height);
 
     // SAFETY: u32 is obviously aligned for u8
     let (before, color, after) = unsafe { image.align_to_mut::<u32>() };
     if before.is_empty() && after.is_empty() {
-        render(&mut Canvas { width, height, color, depth: &mut depth_buffer }, quads, depth);
+        render(&mut Canvas { width, height, color, depth: depth_buffer }, quads, depth);
     } else {
         let mut pixels = vec![0u32; len];
-        let mut canvas = Canvas { width, height, color: &mut pixels, depth: &mut depth_buffer };
+        let mut canvas = Canvas { width, height, color: &mut pixels, depth: depth_buffer };
         render(&mut canvas, quads, depth);
         for (bytes, pixel) in image.as_chunks_mut::<4>().0.iter_mut().zip(&pixels) {
             *bytes = pixel.to_ne_bytes();
@@ -139,7 +159,7 @@ impl<const MIN: u32> Pass for Cutout<MIN> {
 
 impl Pass for Translucent {
     const WRITES_DEPTH: bool = false;
-    const BRANCHLESS: bool = false;
+    const BRANCHLESS: bool = true;
 
     // nearer-or-equal for stuff directly drawn on top of each other (e.g. a banner pattern)
     #[inline(always)]
@@ -252,24 +272,28 @@ fn modulate(texel: u32, k: [u32; 3]) -> u32 {
     ])
 }
 
+/// `RECIPROCAL[a] = floor(2^24 / a) + 1`, so `x * RECIPROCAL[a] >> 24 == x / a` for every `x <= 255 * a`
+static RECIPROCAL: [u32; 256] = {
+    let mut table = [0; 256];
+    let mut a = 1;
+    while a < 256 {
+        table[a] = (1 << 24) / a as u32 + 1;
+        a += 1;
+    }
+    table
+};
+
 #[inline(always)]
 fn over(src: u32, dst: u32) -> u32 {
     let [sr, sg, sb, sa] = src.to_le_bytes();
     let [dr, dg, db, da] = dst.to_le_bytes();
     let sa = sa as u32;
-    if sa == 255 {
-        return src;
-    }
-    if sa == 0 {
-        return dst;
-    }
     let behind = da as u32 * (255 - sa) / 255;
     let alpha = sa + behind;
-    if alpha == 0 {
-        return 0;
-    }
-    let blend = |src: u8, dst: u8| ((src as u32 * sa + dst as u32 * behind) / alpha) as u8;
-    u32::from_le_bytes([blend(sr, dr), blend(sg, dg), blend(sb, db), alpha as u8])
+    let reciprocal = RECIPROCAL[alpha as usize & 0xFF] as u64;
+    let blend = |src: u8, dst: u8| (((src as u32 * sa + dst as u32 * behind) as u64 * reciprocal) >> 24) as u8;
+    let blended = u32::from_le_bytes([blend(sr, dr), blend(sg, dg), blend(sb, db), alpha as u8]);
+    if sa == 0 { dst } else { blended }
 }
 
 #[inline(always)]
@@ -349,24 +373,32 @@ struct Span {
     depth0: f32,
     depth_s: f32,
     depth_t: f32,
+    /// Index of first pixel in colors/depths, relative to the pixel s0/t0 are sampled at
+    first: usize,
     cursor: [i64; 2],
     per_x: [i64; 2],
     last: [i64; 2],
     stride: usize,
 }
 
-/// Branchless version to allow vectorization on modern cpus
+impl Span {
+    #[inline(always)]
+    fn at(&self, i: usize) -> (f32, f32) {
+        (self.s0 + i as i32 as f32 * self.ds, self.t0 + i as i32 as f32 * self.dt)
+    }
+}
+
 #[inline(always)]
-fn span<P: Pass, C: Coverage, const DEPTH: bool, T: Copy>(
+fn span<P: Pass, const DEPTH: bool, T: Copy>(
     colors: &mut [u32],
     depths: &mut [f32],
     texels: &[T],
     shade: impl Fn(T) -> u32,
     span: &Span,
 ) {
-    let mut cursor = span.cursor;
+    let mut cursor = [0, 1].map(|k| span.cursor[k] + span.first as i64 * span.per_x[k]);
     let mut texel = |i: usize| {
-        let (s, t) = (span.s0 + i as i32 as f32 * span.ds, span.t0 + i as i32 as f32 * span.dt);
+        let (s, t) = span.at(span.first + i);
         let x = (cursor[0] >> 32).clamp(0, span.last[0]) as usize;
         let y = (cursor[1] >> 32).clamp(0, span.last[1]) as usize;
         // SAFETY: clamped to the sprite's last texel, and texels holds the whole sprite
@@ -382,7 +414,7 @@ fn span<P: Pass, C: Coverage, const DEPTH: bool, T: Copy>(
             let (s, t, src) = texel(i);
             let depth = span.depth0 + s * span.depth_s + t * span.depth_t;
             let stored = depths[i];
-            let write = C::inside(s, t) & P::keep(src) & P::depth_passes(depth, stored);
+            let write = P::keep(src) & P::depth_passes(depth, stored);
             if P::WRITES_DEPTH {
                 depths[i] = if write { depth } else { stored };
             }
@@ -390,8 +422,8 @@ fn span<P: Pass, C: Coverage, const DEPTH: bool, T: Copy>(
         }
     } else {
         for (i, color) in colors.iter_mut().enumerate() {
-            let (s, t, src) = texel(i);
-            let write = C::inside(s, t) & P::keep(src);
+            let (_, _, src) = texel(i);
+            let write = P::keep(src);
             *color = if write { P::compose(src, *color) } else { *color };
         }
     }
@@ -422,9 +454,7 @@ fn fill_branchless<P: Pass, C: Coverage, const DEPTH: bool, T: Copy>(
         let delta_x = start as f32 + 0.5 - quad.origin[0];
         let s0 = ds_dx * delta_x + ds_dy * delta_y;
         let t0 = dt_dx * delta_x + dt_dy * delta_y;
-        let row = (y as u32 * out.width) as usize + start as usize;
-        let len = (hi - lo) as usize;
-        let geometry = Span {
+        let mut geometry = Span {
             s0,
             t0,
             ds: ds_dx,
@@ -432,13 +462,33 @@ fn fill_branchless<P: Pass, C: Coverage, const DEPTH: bool, T: Copy>(
             depth0: quad.origin_depth,
             depth_s: quad.depth_gradient[0],
             depth_t: quad.depth_gradient[1],
+            first: 0,
             cursor: source.cursor(start, y, s0, t0),
             per_x: source.per_x,
             last: source.last,
             stride: source.stride,
         };
-        let depths: &mut [f32] = if DEPTH { &mut out.depth[row..row + len] } else { &mut [] };
-        span::<P, C, DEPTH, T>(&mut out.color[row..row + len], depths, texels, shade, &geometry);
+
+        let covered = |i: usize| {
+            let (s, t) = geometry.at(i);
+            C::inside(s, t)
+        };
+        let (mut first, mut end) = (0, (hi - lo) as usize);
+        while first < end && !covered(first) {
+            first += 1;
+        }
+        while end > first && !covered(end - 1) {
+            end -= 1;
+        }
+        if first == end {
+            continue;
+        }
+        geometry.first = first;
+
+        let row = (y as u32 * out.width) as usize + start as usize;
+        let (from, to) = (row + first, row + end);
+        let depths: &mut [f32] = if DEPTH { &mut out.depth[from..to] } else { &mut [] };
+        span::<P, DEPTH, T>(&mut out.color[from..to], depths, texels, shade, &geometry);
     }
 }
 
@@ -448,19 +498,6 @@ fn fill<P: Pass, C: Coverage, const DEPTH: bool>(
     (min_x, min_y, max_x, max_y): (i32, i32, i32, i32),
     source: &impl Source,
 ) {
-    fn window(start: f32, step: f32, n: i32) -> (i32, i32) {
-        if step == 0.0 {
-            return if (0.0..=1.0).contains(&start) { (0, n) } else { (0, 0) };
-        }
-        let (cross_lo, cross_hi) = (-start / step, (1.0 - start) / step);
-        let (enter, exit) = if step > 0.0 {
-            (cross_lo, cross_hi)
-        } else {
-            (cross_hi, cross_lo)
-        };
-        ((enter as i32 - 1).max(0), (exit as i32 + 2).min(n))
-    }
-
     let [ds_dx, ds_dy, dt_dx, dt_dy] = quad.inverse;
     let width = max_x - min_x;
 

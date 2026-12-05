@@ -95,7 +95,6 @@ pub fn transform(
         }
         // col -> row copies
         Quadrant::R90 | Quadrant::R270 => {
-
             #[rustfmt::skip]
             #[allow(clippy::too_many_arguments)]
             fn transpose_block(
