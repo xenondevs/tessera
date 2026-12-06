@@ -1,10 +1,9 @@
-use crate::encode;
-use crate::encode::Bounds;
 use crate::ffi::{guard, upcall};
 use crate::renderer::NativeRenderer;
 use std::ffi::{CString, c_char};
 use std::sync::Arc;
 use std::{panic, ptr, slice};
+use tessera::encode::{self, Bounds};
 use tessera::resource::ResourceId;
 use tessera::scene::{FlatResolution, Framing, RenderError};
 use tokio::task::JoinSet;
@@ -196,9 +195,9 @@ pub unsafe extern "C" fn tessera_render(
 
                             let (width, height) = image.dimensions();
                             let (data, bounds) = if wants_encode {
-                                encode::encode(&image)
+                                encode::png::encode_with_bounds(&image)
                             } else {
-                                let bounds = encode::find_bounds(&image, None);
+                                let bounds = encode::find_bounds(&image);
                                 (image.into_raw(), bounds)
                             };
 

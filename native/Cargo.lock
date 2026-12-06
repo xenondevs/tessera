@@ -627,6 +627,7 @@ dependencies = [
  "image",
  "libdeflater",
  "memmap2",
+ "png",
  "rawzip",
  "rayon",
  "regex",
@@ -667,7 +668,6 @@ version = "0.1.4"
 dependencies = [
  "image",
  "mimalloc",
- "png",
  "rayon",
  "tessera",
  "tokio",

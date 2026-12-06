@@ -12,6 +12,7 @@ futures-util = { version = "0.3", default-features = false, features = ["alloc"]
 image = { version = "0.25", default-features = false, features = ["png"] }
 libdeflater = "1"
 memmap2 = "0.9"
+png = "0.18"
 rawzip = "0.5"
 rayon = "1"
 regex = "1"

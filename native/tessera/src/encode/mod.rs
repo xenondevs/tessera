@@ -1,5 +1,6 @@
+pub mod png;
+
 use image::RgbaImage;
-use png::{BitDepth, ColorType, Compression, Encoder, Filter};
 
 const SCAN_WORD: usize = 16;
 const ALPHAS: u128 = 0xFF00_0000_FF00_0000_FF00_0000_FF00_0000;
@@ -13,18 +14,7 @@ pub struct Bounds {
     pub max_y: u32,
 }
 
-pub fn encode(image: &RgbaImage) -> (Vec<u8>, Option<Bounds>) {
-    match palletize(image) {
-        Some((palette, indices)) => {
-            let bounds = find_bounds(image, Some((&palette, &indices)));
-            let png = encode_indexed(image.width(), image.height(), palette, indices);
-            (png, bounds)
-        }
-        None => (encode_rgba(image), find_bounds(image, None)),
-    }
-}
-
-fn palletize(image: &RgbaImage) -> Option<(Vec<[u8; 4]>, Vec<u8>)> {
+pub(crate) fn palletize(image: &RgbaImage) -> Option<(Vec<[u8; 4]>, Vec<u8>)> {
     const SLOTS: usize = 4096;
     const EMPTY: u16 = u16::MAX;
 
@@ -60,61 +50,11 @@ fn palletize(image: &RgbaImage) -> Option<(Vec<[u8; 4]>, Vec<u8>)> {
     Some((palette, indices))
 }
 
-fn encode_indexed(width: u32, height: u32, mut palette: Vec<[u8; 4]>, mut indices: Vec<u8>) -> Vec<u8> {
-    // sort so non-opaque colors come first
-    let translucent = palette.iter().filter(|color| color[3] != 255).count();
-    if !palette[..translucent].iter().all(|color| color[3] != 255) {
-        let mut remap = [0u8; 256];
-        let mut sorted = Vec::with_capacity(palette.len());
-        for tr_pass in [true, false] {
-            for (idx, color) in palette.iter().enumerate() {
-                if (color[3] != 255) == tr_pass {
-                    remap[idx] = sorted.len() as u8;
-                    sorted.push(*color);
-                }
-            }
-        }
-        palette = sorted;
-        indices.iter_mut().for_each(|idx| *idx = remap[usize::from(*idx)])
-    }
-
-    let mut out = Vec::with_capacity(indices.len() / 2);
-    let mut encoder = Encoder::new(&mut out, width, height);
-    encoder.set_color(ColorType::Indexed);
-    encoder.set_depth(BitDepth::Eight);
-    encoder.set_palette(
-        palette
-            .iter()
-            .flat_map(|color| [color[0], color[1], color[2]])
-            .collect::<Vec<u8>>(),
-    );
-    if translucent > 0 {
-        encoder.set_trns(palette[..translucent].iter().map(|color| color[3]).collect::<Vec<u8>>());
-    }
-    encoder.set_compression(Compression::Fast);
-    encoder.set_filter(Filter::Adaptive);
-
-    let mut writer = encoder.write_header().expect("the header matches the data");
-    writer.write_image_data(&indices).expect("writing to a vec cant fail");
-    writer.finish().expect("writing to a vec cant fail");
-    out
+pub fn find_bounds(image: &RgbaImage) -> Option<Bounds> {
+    find_bounds_with_palette(image, None)
 }
 
-fn encode_rgba(image: &RgbaImage) -> Vec<u8> {
-    let mut out = Vec::with_capacity(image.as_raw().len() / 4);
-    let mut encoder = Encoder::new(&mut out, image.width(), image.height());
-    encoder.set_color(ColorType::Rgba);
-    encoder.set_depth(BitDepth::Eight);
-    encoder.set_compression(Compression::Fast);
-    let mut writer = encoder.write_header().expect("the header matches the data");
-    writer
-        .write_image_data(image.as_raw())
-        .expect("writing to a vec cant fail");
-    writer.finish().expect("writing to a vec cant fail");
-    out
-}
-
-pub(crate) fn find_bounds(image: &RgbaImage, palettized: Option<(&[[u8; 4]], &[u8])>) -> Option<Bounds> {
+pub(crate) fn find_bounds_with_palette(image: &RgbaImage, palettized: Option<(&[[u8; 4]], &[u8])>) -> Option<Bounds> {
     let (width, height) = (image.width() as usize, image.height() as usize);
     if width == 0 || height == 0 {
         return None;
