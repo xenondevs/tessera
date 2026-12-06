@@ -19,15 +19,11 @@ jobs:
 
       - uses: ByteZ1337/renovate/actions/verify-actions-lock@v1.0.0
 
-      - uses: ByteZ1337/setup-mise@v1.0.0
+      - uses: ByteZ1337/setup-nix@v1.0.0
         with:
-          version: v2026.11.14
-          sha256: fdf945a962cd4a3217f8f6bc8d6bbbbd1c600d0b252cbd05f87652887e020baa
+          implementation: lix
+          version: 2.96.0
+          sha256: 209d955d6abeeeb0e858687b6cafe9a869186ca1de205a5e1c30f70bb2030d82
 
       - name: Check scripts
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          MISE_SAFE=1 mise install --locked aqua:nushell/nushell
-          nu_bin="$(MISE_SAFE=1 mise which nu)"
-          "$nu_bin" --no-config-file -c 'use .github/scripts/make-manifest.nu'
+        run: nix shell .#tools.nushell --command nu --no-config-file -c 'use .github/scripts/make-manifest.nu'

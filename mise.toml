@@ -1,5 +1,0 @@
-[tools]
-java = "temurin-25.0.5"
-"aqua:EmbarkStudios/cargo-deny" = "0.22.2"
-"aqua:nushell/nushell" = "0.117.0"
-"aqua:sigstore/cosign" = "3.1.6"

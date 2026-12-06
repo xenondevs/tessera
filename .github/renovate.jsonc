@@ -8,33 +8,23 @@
         "cargo",
         "gradle",
         "gradle-wrapper",
-        "mise",
+        "nix",
         "rust-toolchain",
         "custom.regex"
     ],
-    "customManagers": [
-        {
-            "description": "manylinux container images in release.yml",
-            "customType": "regex",
-            "managerFilePatterns": [
-                "/(^|/)\\.github/workflows/release\\.ya?ml$/"
-            ],
-            "matchStrings": [
-                "'(?<depName>quay\\.io/pypa/manylinux_2_28_[^:]+):(?<currentValue>[^@]+)@(?<currentDigest>sha256:[0-9a-f]{64})'"
-            ],
-            "datasourceTemplate": "docker"
+    "nix": {
+        "lockFileMaintenance": {
+            "enabled": true
         }
-    ],
+    },
     "packageRules": [
         {
-            "matchManagers": ["custom.regex"],
-            "matchDatasources": ["docker"],
-            "groupName": "manylinux",
-            "semanticCommitScope": "ci"
+            "matchManagers": ["nix"],
+            "semanticCommitScope": "nix"
         },
         {
             // one branch per minecraft port
-            "groupName": "minecraft",
+            "groupName": "minecraft deps",
             "matchPackageNames": ["/^net\\.fabricmc/", "/^net\\.neoforged/", "/^org\\.jetbrains\\.kotlin/"]
         },
         {

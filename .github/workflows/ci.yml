@@ -6,6 +6,11 @@ on:
     paths: &native
       - 'native/**'
       - 'rust-toolchain.toml'
+      - 'flake.nix'
+      - 'flake.lock'
+      - 'nix/**'
+      # native build script reads the minecraft version from here
+      - 'gradle/libs.versions.toml'
       - '.github/workflows/ci.yml'
   push:
     branches: [master]
@@ -17,36 +22,44 @@ permissions:
 jobs:
   native:
     if: ${{ !github.event.pull_request.draft }}
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm, windows-2025, macos-15]
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-26.04
+    # only pushes to master can read the cache's push token
+    environment:
+      name: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && 'cache-push' || '' }}
+      deployment: false
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
-      - name: Install Rust toolchain
-        shell: bash
-        run: |
-          rustup show active-toolchain
-          rustup component add clippy
-
-      - uses: ByteZ1337/setup-rustup/verify@v1.29.3
-
-      - uses: Swatinem/rust-cache@v2.9.3
+      - uses: ByteZ1337/setup-nix@v1.0.0
         with:
-          workspaces: native
+          implementation: lix
+          version: 2.96.0
+          sha256: 209d955d6abeeeb0e858687b6cafe9a869186ca1de205a5e1c30f70bb2030d82
+          extra-conf: |
+            extra-substituters = https://cache.creepy.sh/tessera
+            extra-trusted-public-keys = tessera:boV7St8lsVZPKbfxyWc88gTMwha4I/93SnxN8vEdrG4=
 
-      - name: Build
-        run: cargo build --locked --manifest-path native/Cargo.toml -p tessera -p tessera-ffi
+      - name: Build natives
+        run: nix build .#default --print-build-logs
 
       - name: Clippy
-        run: cargo clippy --locked --manifest-path native/Cargo.toml -p tessera -p tessera-ffi
+        run: nix develop --command cargo clippy --locked --manifest-path native/Cargo.toml -p tessera -p tessera-ffi
 
       - name: Test
-        run: cargo test --locked --manifest-path native/Cargo.toml -p tessera -p tessera-ffi
+        run: nix develop --command cargo test --locked --manifest-path native/Cargo.toml -p tessera -p tessera-ffi
+
+      - name: Push to cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+        env:
+          ATTIC_TOKEN: ${{ secrets.ATTIC_TOKEN }}
+        run: |
+          attic="$(nix build --no-link --print-out-paths .#tools.attic)/bin/attic"
+          "$attic" login creepy https://cache.creepy.sh "$ATTIC_TOKEN"
+          drvs=$(nix path-info --derivation .#default .#devShells.x86_64-linux.default .#tools.attic)
+          nix-store --query --requisites --include-outputs $drvs | grep -v '\.drv$' \
+            | xargs "$attic" push creepy:tessera
 
   deny:
     if: ${{ !github.event.pull_request.draft }}
@@ -56,14 +69,15 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: ByteZ1337/setup-mise@v1.0.0
+      - uses: ByteZ1337/setup-nix@v1.0.0
         with:
-          version: v2026.11.14
-          sha256: fdf945a962cd4a3217f8f6bc8d6bbbbd1c600d0b252cbd05f87652887e020baa
+          implementation: lix
+          version: 2.96.0
+          sha256: 209d955d6abeeeb0e858687b6cafe9a869186ca1de205a5e1c30f70bb2030d82
+          extra-conf: |
+            extra-substituters = https://cache.creepy.sh/tessera
+            extra-trusted-public-keys = tessera:boV7St8lsVZPKbfxyWc88gTMwha4I/93SnxN8vEdrG4=
 
+      # cargo-deny needs the live advisory database so unsandboxed
       - name: Check dependencies
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          MISE_SAFE=1 mise install --locked aqua:EmbarkStudios/cargo-deny
-          "$(MISE_SAFE=1 mise which cargo-deny)" --manifest-path native/Cargo.toml check
+        run: nix develop --command cargo-deny --manifest-path native/Cargo.toml check

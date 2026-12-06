@@ -12,3 +12,4 @@ minecraft-assets-*/
 *.zip
 .DS_Store
 Thumbs.db
+.direnv/
