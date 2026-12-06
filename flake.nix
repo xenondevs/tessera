@@ -44,6 +44,10 @@
       craneLib = (crane.mkLib pkgs).overrideToolchain (_: crossToolchain);
 
       natives = import ./nix/natives.nix { inherit pkgs craneLib; };
+      checks = import ./nix/checks.nix {
+        inherit pkgs;
+        craneLib = (crane.mkLib pkgs).overrideToolchain (_: rustToolchain.override { extensions = [ "clippy" ]; });
+      };
 
       tools = {
         jdk = pkgs.temurin-bin-25;
@@ -59,6 +63,8 @@
         };
       };
 
+      checks.${system} = checks;
+
       legacyPackages.${system} = { inherit tools; };
 
       devShells.${system}.default = pkgs.mkShell {
@@ -71,7 +77,7 @@
             ];
           })
         ]
-        ++ lib.attrValues tools;
+        ++ lib.attrValues (removeAttrs tools [ "attic" ]);
       };
     };
 }

@@ -45,10 +45,10 @@ jobs:
         run: nix build .#default --print-build-logs
 
       - name: Clippy
-        run: nix develop --command cargo clippy --locked --manifest-path native/Cargo.toml -p tessera -p tessera-ffi
+        run: nix build .#checks.x86_64-linux.clippy --print-build-logs
 
       - name: Test
-        run: nix develop --command cargo test --locked --manifest-path native/Cargo.toml -p tessera -p tessera-ffi
+        run: nix build .#checks.x86_64-linux.test --print-build-logs
 
       - name: Push to cache
         if: github.event_name == 'push' && github.ref == 'refs/heads/master'
@@ -57,7 +57,8 @@ jobs:
         run: |
           attic="$(nix build --no-link --print-out-paths .#tools.attic)/bin/attic"
           "$attic" login creepy https://cache.creepy.sh "$ATTIC_TOKEN"
-          drvs=$(nix path-info --derivation .#default .#devShells.x86_64-linux.default .#tools.attic)
+          drvs=$(nix path-info --derivation .#default .#checks.x86_64-linux.clippy .#checks.x86_64-linux.test \
+            .#devShells.x86_64-linux.default .#tools.attic)
           nix-store --query --requisites --include-outputs $drvs | grep -v '\.drv$' \
             | xargs "$attic" push creepy:tessera
 

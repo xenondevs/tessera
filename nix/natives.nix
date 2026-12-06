@@ -5,17 +5,7 @@ let
   llvm = pkgs.llvmPackages;
   mingw = pkgs.pkgsCross.mingw-ucrt-x86_64-llvm;
 
-  src = lib.fileset.toSource {
-    root = ../.;
-    fileset = lib.fileset.unions [
-      (craneLib.fileset.commonCargoSources ../native)
-      ../native/tessera/captures
-      # tessera/build.rs reads the minecraft version from here
-      ../gradle/libs.versions.toml
-    ];
-  };
-
-  inherit (craneLib.crateNameFromCargoToml { cargoToml = ../native/tessera-ffi/Cargo.toml; }) version;
+  common = import ./common.nix { inherit lib craneLib; };
 
   # clang + lld against a debian glibc 2.28 sysroot
   linuxCc =
@@ -160,17 +150,8 @@ let
     let
       tc = toolchains.${target};
       envTarget = builtins.replaceStrings [ "-" ] [ "_" ] target;
-      args = {
-        inherit src version;
+      args = common // {
         pname = "tessera-ffi-${variant}";
-        strictDeps = true;
-        cargoLock = ../native/Cargo.lock;
-        cargoToml = ../native/Cargo.toml;
-        # cargo workspace lives in native/, but gradle/ has the minecraft version build.rs reads
-        postUnpack = ''
-          cd $sourceRoot/native
-          sourceRoot=.
-        '';
         cargoExtraArgs = "--locked -p tessera-ffi --target ${target}";
         # build scripts and proc macros keep using the regular nix cc for the build host even with an explicit rust target
         RUSTFLAGS = lib.concatStringsSep " " (
