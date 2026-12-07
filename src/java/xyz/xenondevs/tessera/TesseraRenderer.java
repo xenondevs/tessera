@@ -30,22 +30,37 @@ public class TesseraRenderer implements AutoCloseable {
         JAVA_LONG.withName("idLen"),
         ADDRESS.withName("props"),
         JAVA_LONG.withName("propsLen"),
-        JAVA_INT.withName("size"),
+        JAVA_INT.withName("width"),
+        JAVA_INT.withName("height"),
         JAVA_FLOAT.withName("margin"),
+        JAVA_FLOAT.withName("camYaw"),
+        JAVA_FLOAT.withName("camPitch"),
+        JAVA_FLOAT.withName("camRoll"),
+        JAVA_FLOAT.withName("camZoom"),
+        JAVA_FLOAT.withName("camTargetX"),
+        JAVA_FLOAT.withName("camTargetY"),
+        JAVA_FLOAT.withName("camTargetZ"),
         JAVA_BYTE.withName("kind"),
         JAVA_BYTE.withName("framing"),
         JAVA_BYTE.withName("encode"),
         JAVA_BYTE.withName("flat"),
-        MemoryLayout.paddingLayout(4)
+        JAVA_BYTE.withName("camera"),
+        JAVA_BYTE.withName("displayContext"),
+        MemoryLayout.paddingLayout(2)
     );
     
     private static final long
         ID = requestOffset("id"), ID_LEN = requestOffset("idLen"), PROPS = requestOffset("props"), PROPS_LEN = requestOffset("propsLen"),
-        SIZE = requestOffset("size"), MARGIN = requestOffset("margin"), KIND = requestOffset("kind"), FRAMING = requestOffset("framing"),
-        ENCODE = requestOffset("encode"), FLAT = requestOffset("flat");
+        WIDTH = requestOffset("width"), HEIGHT = requestOffset("height"), MARGIN = requestOffset("margin"),
+        CAM_YAW = requestOffset("camYaw"), CAM_PITCH = requestOffset("camPitch"), CAM_ROLL = requestOffset("camRoll"),
+        CAM_ZOOM = requestOffset("camZoom"), CAM_TARGET_X = requestOffset("camTargetX"),
+        CAM_TARGET_Y = requestOffset("camTargetY"), CAM_TARGET_Z = requestOffset("camTargetZ"),
+        KIND = requestOffset("kind"), FRAMING = requestOffset("framing"), ENCODE = requestOffset("encode"),
+        FLAT = requestOffset("flat"), CAMERA = requestOffset("camera"), DISPLAY_CONTEXT = requestOffset("displayContext");
     private static final byte KIND_ITEM = 0, KIND_MODEL = 1, KIND_BLOCK_STATE = 2;
     private static final byte FRAMING_GUI = 0, FRAMING_FIT = 1;
     private static final byte FLAT_REQUESTED = 0, FLAT_NATIVE = 1;
+    private static final byte CAMERA_GUI = 0, CAMERA_DISPLAY = 1, CAMERA_CUSTOM = 2;
     
     private static final int STATUS_OK = 0, STATUS_EMPTY = 1, STATUS_INVALID_REQUEST = 2, STATUS_NO_VARIANT = 3, STATUS_NOT_PRIMED = 4;
     
@@ -143,7 +158,8 @@ public class TesseraRenderer implements AutoCloseable {
         var id = arena.allocateFrom(request.id());
         el.set(ADDRESS, ID, id);
         el.set(JAVA_LONG, ID_LEN, id.byteSize() - 1); // appended \0
-        el.set(JAVA_INT, SIZE, request.size());
+        el.set(JAVA_INT, WIDTH, request.width());
+        el.set(JAVA_INT, HEIGHT, request.height());
         el.set(JAVA_BYTE, ENCODE, switch (request.format()) {
             case RGBA -> (byte) 0;
             case PNG -> (byte) 1;
@@ -153,6 +169,23 @@ public class TesseraRenderer implements AutoCloseable {
             case RenderRequest.Framing.Fit(var margin) -> {
                 el.set(JAVA_BYTE, FRAMING, FRAMING_FIT);
                 el.set(JAVA_FLOAT, MARGIN, margin);
+            }
+        }
+        switch (request.camera()) {
+            case RenderRequest.Camera.Gui() -> el.set(JAVA_BYTE, CAMERA, CAMERA_GUI);
+            case RenderRequest.Camera.Display(var ctx) -> {
+                el.set(JAVA_BYTE, CAMERA, CAMERA_DISPLAY);
+                el.set(JAVA_BYTE, DISPLAY_CONTEXT, (byte) ctx.ordinal());
+            }
+            case RenderRequest.Camera.Custom(var yaw, var pitch, var roll, var zoom, var tx, var ty, var tz) -> {
+                el.set(JAVA_BYTE, CAMERA, CAMERA_CUSTOM);
+                el.set(JAVA_FLOAT, CAM_YAW, yaw);
+                el.set(JAVA_FLOAT, CAM_PITCH, pitch);
+                el.set(JAVA_FLOAT, CAM_ROLL, roll);
+                el.set(JAVA_FLOAT, CAM_ZOOM, zoom);
+                el.set(JAVA_FLOAT, CAM_TARGET_X, tx);
+                el.set(JAVA_FLOAT, CAM_TARGET_Y, ty);
+                el.set(JAVA_FLOAT, CAM_TARGET_Z, tz);
             }
         }
         switch (request) {

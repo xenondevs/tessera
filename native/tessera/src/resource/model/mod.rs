@@ -78,7 +78,7 @@ impl From<RawTransform> for Transform {
     }
 }
 
-#[derive(Copy, Clone, Deserialize, EnumCount)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Deserialize, EnumCount)]
 #[serde(rename_all = "snake_case")]
 #[repr(u8)]
 pub enum DisplayContext {
@@ -91,6 +91,23 @@ pub enum DisplayContext {
     Ground,
     Fixed,
     OnShelf,
+}
+
+impl DisplayContext {
+    pub const fn from_u8(value: u8) -> Option<Self> {
+        match value {
+            0 => Some(Self::ThirdpersonLefthand),
+            1 => Some(Self::ThirdpersonRighthand),
+            2 => Some(Self::FirstpersonLefthand),
+            3 => Some(Self::FirstpersonRighthand),
+            4 => Some(Self::Head),
+            5 => Some(Self::Gui),
+            6 => Some(Self::Ground),
+            7 => Some(Self::Fixed),
+            8 => Some(Self::OnShelf),
+            _ => None,
+        }
+    }
 }
 
 pub type Display = [Option<Transform>; DisplayContext::COUNT];

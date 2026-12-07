@@ -144,7 +144,8 @@ pub(crate) fn project(
     view: &Affine,
     lights: &[Vec3; 2],
     shades: &[f32; 6],
-    size: u32,
+    width: u32,
+    height: u32,
     out: &mut Vec<ScreenQuad>,
 ) -> usize {
     fn to_affine(pose: &Pose) -> Affine {
@@ -173,7 +174,7 @@ pub(crate) fn project(
         }
     }
 
-    let size = size as f32;
+    let (width, height) = (width as f32, height as f32);
     let shade = |mat: &CapturedMaterial, normal: Vec3| {
         mat.shade
             .map_or_else(|| shade_for(normal.normalized(), lights), |dir| shades[dir as usize])
@@ -203,7 +204,7 @@ pub(crate) fn project(
                             let pick = |bit: usize, axis: usize| {
                                 if i & bit == 0 { cube.from[axis] } else { cube.to[axis] }
                             };
-                            to_screen(world.apply(Vec3::new(pick(1, 0), pick(2, 1), pick(4, 2))), size)
+                            to_screen(world.apply(Vec3::new(pick(1, 0), pick(2, 1), pick(4, 2))), width, height)
                         });
 
                         for face in cube.faces {
@@ -235,7 +236,7 @@ pub(crate) fn project(
                     projected += 1;
                     let mat = &materials[usize::from(quad.material)];
                     let [p0, p1, p2] = quad.positions.map(Vec3::from);
-                    let screen = [p0, p1, p2].map(|p| to_screen(draw_affine.apply(p), size));
+                    let screen = [p0, p1, p2].map(|p| to_screen(draw_affine.apply(p), width, height));
                     let [uv0, uv1, uv2] = quad.uvs;
 
                     let side = if -handedness * edge_det(&screen) > 0.0 {
@@ -267,7 +268,7 @@ pub(crate) fn project(
                 let handedness = draw_affine.linear.determinant().signum();
                 for corners in quads {
                     projected += 1;
-                    let p @ [p0, p1, p2] = corners.map(|p| to_screen(draw_affine.apply(Vec3::from(p)), size));
+                    let p @ [p0, p1, p2] = corners.map(|p| to_screen(draw_affine.apply(Vec3::from(p)), width, height));
                     if -handedness * edge_det(&p) <= 0.0 {
                         continue;
                     }

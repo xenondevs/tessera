@@ -126,7 +126,7 @@ pub(crate) struct Rescale {
 }
 
 impl Rescale {
-    pub(crate) fn fit(quads: &[ScreenQuad], size: f32, margin: f32) -> Rescale {
+    pub(crate) fn fit(quads: &[ScreenQuad], width: f32, height: f32, margin: f32) -> Rescale {
         let (mut min, mut max) = (Vec2::broadcast(f32::MAX), Vec2::broadcast(f32::MIN));
         for quad in quads {
             let origin = Vec2::from(quad.origin);
@@ -142,12 +142,15 @@ impl Rescale {
             }
         }
 
-        let extent = (max - min).component_max().max(f32::EPSILON);
-        let zoom = size * (1.0 - 2.0 * margin) / extent;
+        let span = max - min;
+        let fill = 1.0 - 2.0 * margin;
+        let zoom_x = width * fill / span.x.max(f32::EPSILON);
+        let zoom_y = height * fill / span.y.max(f32::EPSILON);
+        let zoom = zoom_x.min(zoom_y);
         let center = (min + max) * 0.5;
         Rescale {
             zoom,
-            offset: [size * 0.5 - center.x * zoom, size * 0.5 - center.y * zoom],
+            offset: [width * 0.5 - center.x * zoom, height * 0.5 - center.y * zoom],
         }
     }
 
@@ -164,10 +167,11 @@ fn subpixel_snap(v: f32) -> f32 {
 }
 
 #[inline(always)]
-pub(crate) fn to_screen(point: Vec3, size: f32) -> [f32; 3] {
+pub(crate) fn to_screen(point: Vec3, width: f32, height: f32) -> [f32; 3] {
+    let scale = width.min(height);
     [
-        subpixel_snap((0.5 + point.x) * size),
-        subpixel_snap((0.5 - point.y) * size),
+        subpixel_snap(width * 0.5 + point.x * scale),
+        subpixel_snap(height * 0.5 - point.y * scale),
         -point.z,
     ]
 }
@@ -322,10 +326,11 @@ pub(crate) fn project(
     state: &ModelState,
     view: &Affine,
     shades: &[f32; 6],
-    size: u32,
+    width: u32,
+    height: u32,
     out: &mut Vec<ScreenQuad>,
 ) {
-    let size = size as f32;
+    let (width, height) = (width as f32, height as f32);
     let center = Vec3::broadcast(0.5);
     let state_mat = state_matrix(state);
     let world = view.after(&Affine::about(state_mat, center));
@@ -350,7 +355,7 @@ pub(crate) fn project(
                 if i & 2 == 0 { el.from.y } else { el.to.y },
                 if i & 4 == 0 { el.from.z } else { el.to.z },
             );
-            to_screen(mat.apply(v), size)
+            to_screen(mat.apply(v), width, height)
         });
 
         let normal_mat = normal_matrix(state_mat * elem_aff.linear);
@@ -394,6 +399,330 @@ pub(crate) fn project(
             };
 
             out.push(ScreenQuad::new(quad_corners, det, [uv[0], uv[3], uv[1]], surface));
+        }
+    }
+}
+
+#[inline(always)]
+fn face_visible(view: &Affine, p0: Vec3, p1: Vec3, p2: Vec3, sw: f32, sh: f32) -> bool {
+    let corners = [
+        to_screen(view.apply(p0), sw, sh),
+        to_screen(view.apply(p1), sw, sh),
+        to_screen(view.apply(p2), sw, sh),
+    ];
+    edge_det(&corners) > 0.0
+}
+
+/// Projects a 2D generated item sprite as a 1/16-block-thick extruded 3D mesh
+pub(crate) fn project_extruded(
+    sprite: Arc<Sprite>,
+    view: &Affine,
+    shades: &[f32; 6],
+    width: u32,
+    height: u32,
+    out: &mut Vec<ScreenQuad>,
+) {
+    const Z_MIN: f32 = 7.5 / 16.0;
+    const Z_MAX: f32 = 8.5 / 16.0;
+
+    let (sw, sh) = (width as f32, height as f32);
+    let (tw, th) = (sprite.width as usize, sprite.height as usize);
+    if tw == 0 || th == 0 {
+        return;
+    }
+    let (fw, fh) = (tw as f32, th as f32);
+    let pass: PassKind = sprite.blend.into();
+
+    let mut push = |p0: Vec3, p1: Vec3, p2: Vec3, uvs: [[f32; 2]; 3], dir: Direction| {
+        let corners = [
+            to_screen(view.apply(p0), sw, sh),
+            to_screen(view.apply(p1), sw, sh),
+            to_screen(view.apply(p2), sw, sh),
+        ];
+        let det = edge_det(&corners);
+        if det <= 0.0 {
+            return;
+        }
+        let surface = Surface {
+            pass,
+            sprite: sprite.clone(),
+            shader: Shader::Sprite,
+            light_emission: 0,
+            tint: u32::MAX,
+            shade: shades[dir as usize],
+            kind: QuadKind::Parallelogram,
+            side: Side::Front,
+        };
+        out.push(ScreenQuad::new(corners, det, uvs, surface));
+    };
+
+    // Front (+Z / South) and Back (-Z / North) faces
+    push(
+        Vec3::new(0.0, 1.0, Z_MAX),
+        Vec3::new(1.0, 1.0, Z_MAX),
+        Vec3::new(0.0, 0.0, Z_MAX),
+        [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+        Direction::South,
+    );
+    push(
+        Vec3::new(1.0, 1.0, Z_MIN),
+        Vec3::new(0.0, 1.0, Z_MIN),
+        Vec3::new(1.0, 0.0, Z_MIN),
+        [[1.0, 0.0], [0.0, 0.0], [1.0, 1.0]],
+        Direction::North,
+    );
+
+    // with ortho projections, at most one of Up/Down and one of West/East can face the camera
+    let show_up = face_visible(
+        view,
+        Vec3::new(0.0, 1.0, Z_MIN),
+        Vec3::new(1.0, 1.0, Z_MIN),
+        Vec3::new(0.0, 1.0, Z_MAX),
+        sw,
+        sh,
+    );
+    let show_down = !show_up
+        && face_visible(
+            view,
+            Vec3::new(0.0, 0.0, Z_MAX),
+            Vec3::new(1.0, 0.0, Z_MAX),
+            Vec3::new(0.0, 0.0, Z_MIN),
+            sw,
+            sh,
+        );
+    let show_west = face_visible(
+        view,
+        Vec3::new(0.0, 1.0, Z_MIN),
+        Vec3::new(0.0, 1.0, Z_MAX),
+        Vec3::new(0.0, 0.0, Z_MIN),
+        sw,
+        sh,
+    );
+    let show_east = !show_west
+        && face_visible(
+            view,
+            Vec3::new(1.0, 1.0, Z_MAX),
+            Vec3::new(1.0, 1.0, Z_MIN),
+            Vec3::new(1.0, 0.0, Z_MAX),
+            sw,
+            sh,
+        );
+
+    if !show_up && !show_down && !show_west && !show_east {
+        return;
+    }
+
+    // Pack alpha != 0 into row bitmasks (stack-allocated for sprites up to 64x64)
+    let words_per_row = tw.div_ceil(64);
+    let total_words = th * words_per_row;
+    let mut stack_rows;
+    let mut heap_rows;
+    let rows: &mut [u64] = if total_words <= 64 {
+        stack_rows = [0u64; 64];
+        &mut stack_rows[..total_words]
+    } else {
+        heap_rows = vec![0u64; total_words];
+        &mut heap_rows
+    };
+
+    let pixels = sprite.image.as_raw().as_chunks::<4>().0;
+    for y in 0..th {
+        let row_px = &pixels[y * tw..(y + 1) * tw];
+        let row_bits = &mut rows[y * words_per_row..(y + 1) * words_per_row];
+        for (w_idx, chunk) in row_px.chunks(64).enumerate() {
+            let mut bits = 0u64;
+            let (groups, rest) = chunk.as_chunks::<16>();
+            for (g, group) in groups.iter().enumerate() {
+                let mut mask = 0u16;
+                for (b, px) in group.iter().enumerate() {
+                    mask |= u16::from(u32::from_le_bytes(*px) & 0xFF00_0000 != 0) << b;
+                }
+                bits |= u64::from(mask) << (g * 16);
+            }
+            let base = groups.len() * 16;
+            for (b, px) in rest.iter().enumerate() {
+                bits |= u64::from(px[3] != 0) << (base + b);
+            }
+            row_bits[w_idx] = bits;
+        }
+    }
+
+    // Horizontal edge strips
+    if show_up || show_down {
+        let (dir, y_off, z0, z1) = if show_up {
+            (Direction::Up, 0usize, Z_MIN, Z_MAX)
+        } else {
+            (Direction::Down, 1usize, Z_MAX, Z_MIN)
+        };
+        for y in 0..th {
+            let v_mid = (y as f32 + 0.5) / fh;
+            let wy = 1.0 - (y + y_off) as f32 / fh;
+            let cur_row = &rows[y * words_per_row..(y + 1) * words_per_row];
+            let adj_row = if show_up {
+                y.checked_sub(1)
+                    .map(|py| &rows[py * words_per_row..(py + 1) * words_per_row])
+            } else if y + 1 < th {
+                Some(&rows[(y + 1) * words_per_row..(y + 2) * words_per_row])
+            } else {
+                None
+            };
+
+            let mut run_start: Option<usize> = None;
+            for (w_idx, &cur) in cur_row.iter().enumerate() {
+                let adj = adj_row.map_or(0, |r| r[w_idx]);
+                let mut edges = cur & !adj;
+                let base_x = w_idx * 64;
+                if let Some(start) = run_start {
+                    if edges & 1 == 1 {
+                        let run = edges.trailing_ones() as usize;
+                        if run == 64 && w_idx + 1 < words_per_row {
+                            continue;
+                        }
+                        let end = (base_x + run).min(tw);
+                        let (u0, u1) = (start as f32 / fw, end as f32 / fw);
+                        push(
+                            Vec3::new(u0, wy, z0),
+                            Vec3::new(u1, wy, z0),
+                            Vec3::new(u0, wy, z1),
+                            [[u0, v_mid], [u1, v_mid], [u0, v_mid]],
+                            dir,
+                        );
+                        run_start = None;
+                        edges = edges.wrapping_add(1) & edges;
+                    } else {
+                        let (u0, u1) = (start as f32 / fw, base_x as f32 / fw);
+                        push(
+                            Vec3::new(u0, wy, z0),
+                            Vec3::new(u1, wy, z0),
+                            Vec3::new(u0, wy, z1),
+                            [[u0, v_mid], [u1, v_mid], [u0, v_mid]],
+                            dir,
+                        );
+                        run_start = None;
+                    }
+                }
+                while edges != 0 {
+                    let s = edges.trailing_zeros() as usize;
+                    let len = (edges >> s).trailing_ones() as usize;
+                    if s + len == 64 && w_idx + 1 < words_per_row {
+                        run_start = Some(base_x + s);
+                        break;
+                    }
+                    let u0 = (base_x + s) as f32 / fw;
+                    let u1 = (base_x + s + len) as f32 / fw;
+                    push(
+                        Vec3::new(u0, wy, z0),
+                        Vec3::new(u1, wy, z0),
+                        Vec3::new(u0, wy, z1),
+                        [[u0, v_mid], [u1, v_mid], [u0, v_mid]],
+                        dir,
+                    );
+                    edges = edges.wrapping_add(edges.isolate_lowest_one()) & edges;
+                }
+            }
+            if let Some(start) = run_start {
+                let (u0, u1) = (start as f32 / fw, 1.0);
+                push(
+                    Vec3::new(u0, wy, z0),
+                    Vec3::new(u1, wy, z0),
+                    Vec3::new(u0, wy, z1),
+                    [[u0, v_mid], [u1, v_mid], [u0, v_mid]],
+                    dir,
+                );
+            }
+        }
+    }
+
+    // Vertical edge strips
+    if show_west || show_east {
+        let (dir, x_off, z0, z1) = if show_west {
+            (Direction::West, 0usize, Z_MIN, Z_MAX)
+        } else {
+            (Direction::East, 1usize, Z_MAX, Z_MIN)
+        };
+        let mut stack_active;
+        let mut heap_active;
+        let active: &mut [u32] = if tw <= 64 {
+            stack_active = [u32::MAX; 64];
+            &mut stack_active[..tw]
+        } else {
+            heap_active = vec![u32::MAX; tw];
+            &mut heap_active
+        };
+
+        let mut stack_prev;
+        let mut heap_prev;
+        let prev_edges: &mut [u64] = if words_per_row <= 1 {
+            stack_prev = [0u64; 1];
+            &mut stack_prev[..words_per_row]
+        } else {
+            heap_prev = vec![0u64; words_per_row];
+            &mut heap_prev
+        };
+
+        for y in 0..th {
+            let cur_row = &rows[y * words_per_row..(y + 1) * words_per_row];
+            for (w_idx, &cur) in cur_row.iter().enumerate() {
+                let edge_word = if show_west {
+                    let prev_bit = if w_idx > 0 { cur_row[w_idx - 1] >> 63 } else { 0 };
+                    cur & !((cur << 1) | prev_bit)
+                } else {
+                    let next_bit = if w_idx + 1 < words_per_row {
+                        (cur_row[w_idx + 1] & 1) << 63
+                    } else {
+                        0
+                    };
+                    cur & !((cur >> 1) | next_bit)
+                };
+                let prev = prev_edges[w_idx];
+                prev_edges[w_idx] = edge_word;
+
+                let base_x = w_idx * 64;
+                let mut started = edge_word & !prev;
+                while started != 0 {
+                    let bit = started.trailing_zeros() as usize;
+                    active[base_x + bit] = y as u32;
+                    started &= started - 1;
+                }
+                let mut ended = prev & !edge_word;
+                while ended != 0 {
+                    let bit = ended.trailing_zeros() as usize;
+                    let x = base_x + bit;
+                    let start = active[x] as usize;
+                    let u_mid = (x as f32 + 0.5) / fw;
+                    let wx = (x + x_off) as f32 / fw;
+                    let (v0, v1) = (start as f32 / fh, y as f32 / fh);
+                    push(
+                        Vec3::new(wx, 1.0 - v0, z0),
+                        Vec3::new(wx, 1.0 - v0, z1),
+                        Vec3::new(wx, 1.0 - v1, z0),
+                        [[u_mid, v0], [u_mid, v0], [u_mid, v1]],
+                        dir,
+                    );
+                    active[x] = u32::MAX;
+                    ended &= ended - 1;
+                }
+            }
+        }
+        for (w_idx, &rem) in prev_edges.iter().enumerate() {
+            let mut rem = rem;
+            let base_x = w_idx * 64;
+            while rem != 0 {
+                let bit = rem.trailing_zeros() as usize;
+                let x = base_x + bit;
+                let start = active[x] as usize;
+                let u_mid = (x as f32 + 0.5) / fw;
+                let wx = (x + x_off) as f32 / fw;
+                let (v0, v1) = (start as f32 / fh, 1.0);
+                push(
+                    Vec3::new(wx, 1.0 - v0, z0),
+                    Vec3::new(wx, 1.0 - v0, z1),
+                    Vec3::new(wx, 1.0 - v1, z0),
+                    [[u_mid, v0], [u_mid, v0], [u_mid, v1]],
+                    dir,
+                );
+                rem &= rem - 1;
+            }
         }
     }
 }

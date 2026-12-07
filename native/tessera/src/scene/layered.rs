@@ -90,7 +90,7 @@ pub async fn layers(
 }
 
 /// `scale_to` of `None` leaves result at the res of the largest layer
-pub fn composite(layers: &[Layer], scale_to: Option<u32>) -> Option<RgbaImage> {
+pub fn composite(layers: &[Layer], scale_to: Option<(u32, u32)>) -> Option<RgbaImage> {
     fn fit(sprite: &RgbaImage, width: u32, height: u32) -> Cow<'_, RgbaImage> {
         match util::image::scale(sprite, width, height) {
             Some(scaled) => Cow::Owned(scaled),
@@ -115,18 +115,40 @@ pub fn composite(layers: &[Layer], scale_to: Option<u32>) -> Option<RgbaImage> {
         }
     }
 
-    let scaled = scale_to.and_then(|size| util::image::scale(&out, size, size));
-    Some(scaled.unwrap_or(out))
+    let Some((dst_w, dst_h)) = scale_to else {
+        return Some(out);
+    };
+    let side = dst_w.min(dst_h);
+    let scaled = util::image::scale(&out, side, side).unwrap_or(out);
+    if dst_w == dst_h {
+        return Some(scaled);
+    }
+
+    let mut canvas = RgbaImage::new(dst_w, dst_h);
+    let ox = (dst_w - side) / 2;
+    let oy = (dst_h - side) / 2;
+    let src_stride = side as usize * 4;
+    let dst_stride = dst_w as usize * 4;
+    let src_raw = scaled.as_raw();
+    let dst_raw = canvas.as_mut();
+    for y in 0..side as usize {
+        let src_off = y * src_stride;
+        let dst_off = (oy as usize + y) * dst_stride + ox as usize * 4;
+        dst_raw[dst_off..dst_off + src_stride].copy_from_slice(&src_raw[src_off..src_off + src_stride]);
+    }
+    Some(canvas)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn render(
     rm: &ResourceManager,
     textures: &TextureCache,
     slots: &[TextureSlot],
     tints: &[TintSource],
     grass: &ColorMap,
-    size: u32,
+    width: u32,
+    height: u32,
     diag: &Diagnostics,
 ) -> Option<RgbaImage> {
-    composite(&layers(rm, textures, slots, tints, grass, diag).await, Some(size))
+    composite(&layers(rm, textures, slots, tints, grass, diag).await, Some((width, height)))
 }

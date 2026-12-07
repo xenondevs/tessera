@@ -1,3 +1,4 @@
+pub mod camera;
 pub mod catalog;
 pub mod layered;
 pub mod quad;
@@ -6,6 +7,8 @@ pub mod rasterize;
 pub mod blockstate;
 pub mod capture;
 mod end_portal;
+
+pub use self::camera::Camera;
 
 use self::quad::Affine;
 use self::quad::Rescale;
@@ -18,7 +21,7 @@ use crate::resource::blockstate::{ModelPart, ModelState};
 use crate::resource::cache::Caches;
 use crate::resource::item::{Leaf, StaticContext};
 use crate::resource::model::cache::missing_resolved;
-use crate::resource::model::{DisplayContext, Geometry, GuiLight, Model, Transform};
+use crate::resource::model::{Display, DisplayContext, Geometry, GuiLight, Model, Transform};
 use crate::resource::texture::TextureSlot;
 use crate::resource::texture::sprite::{Sprite, missing_sprite};
 use crate::resource::tint::TintSource;
@@ -41,19 +44,66 @@ pub enum RenderError {
     NotPrimed(ResourceId),
 }
 
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, Debug)]
 pub enum Framing {
     Gui,
     Fit { margin: f32 },
 }
 
+#[derive(Copy, Clone, Debug)]
+pub struct RenderOptions {
+    pub width: u32,
+    pub height: u32,
+    pub camera: Camera,
+    pub framing: Framing,
+}
+
+impl RenderOptions {
+    pub const fn new(size: u32) -> Self {
+        Self::dimensions(size, size)
+    }
+
+    pub const fn dimensions(width: u32, height: u32) -> Self {
+        Self { width, height, camera: Camera::Gui, framing: Framing::Gui }
+    }
+
+    pub const fn camera(mut self, camera: Camera) -> Self {
+        self.camera = camera;
+        self
+    }
+
+    pub const fn framing(mut self, framing: Framing) -> Self {
+        self.framing = framing;
+        self
+    }
+
+    pub const fn fit(self, margin: f32) -> Self {
+        self.framing(Framing::Fit { margin })
+    }
+}
+
 /// Output res of 2d texture items
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, Debug)]
 pub enum FlatResolution {
     /// Scaled to requested size
     Requested,
     /// Left at res of largest layer
     Native,
+}
+
+fn resolve_view(camera: Camera, display: &Display, default: Transform) -> Affine {
+    match camera {
+        Camera::Gui => Affine::gui(&display[DisplayContext::Gui as usize].unwrap_or(default)),
+        Camera::Display(ctx) => {
+            let fallback = if ctx == DisplayContext::Gui {
+                default
+            } else {
+                Transform::IDENTITY
+            };
+            Affine::gui(&display[ctx as usize].unwrap_or(fallback))
+        }
+        Camera::Custom { yaw, pitch, roll, zoom, target } => Camera::custom_view(yaw, pitch, roll, zoom, target),
+    }
 }
 
 pub struct Renderer {
@@ -65,21 +115,20 @@ impl Renderer {
         Self { caches }
     }
 
-    pub async fn render_model(&self, id: &ResourceId, size: u32, framing: Framing) -> Result<RgbaImage, RenderError> {
+    pub async fn render_model(&self, id: &ResourceId, options: RenderOptions) -> Result<RgbaImage, RenderError> {
         let model = self
             .caches
             .models
             .model(&self.caches.resources, id, self.diagnostics())
             .await;
-        self.model(&model, &[], size, framing, id).await
+        self.model(&model, &[], options, id).await
     }
 
     pub async fn render_blockstate(
         &self,
         id: &ResourceId,
         props: &str,
-        size: u32,
-        framing: Framing,
+        options: RenderOptions,
     ) -> Result<RgbaImage, RenderError> {
         let query = blockstate::StateQuery::parse(props);
         let (shape, captured) = match lookup_block(id, &query, self.diagnostics()) {
@@ -101,15 +150,14 @@ impl Renderer {
         } else {
             Vec::new()
         };
-        self.geometry(&parts, captured, Self::tints_for_block(id), size, framing, id)
+        self.geometry(&parts, captured, Self::tints_for_block(id), options, id)
             .await
     }
 
     pub async fn render_item(
         &self,
         id: &ResourceId,
-        size: u32,
-        framing: Framing,
+        options: RenderOptions,
         resolution: FlatResolution,
     ) -> Result<RgbaImage, RenderError> {
         let item = self
@@ -129,14 +177,41 @@ impl Renderer {
                 let (resources, textures, grass) = (&self.caches.resources, &self.caches.textures, &self.caches.color_maps.grass);
                 layers.extend(layered::layers(resources, textures, slots, tints, grass, self.diagnostics()).await);
             }
-            let scale_to = match resolution {
-                FlatResolution::Requested => Some(size),
-                FlatResolution::Native => None,
+            if matches!(options.camera, Camera::Gui | Camera::Display(DisplayContext::Gui)) {
+                let scale_to = match resolution {
+                    FlatResolution::Requested => Some((options.width, options.height)),
+                    FlatResolution::Native => None,
+                };
+                return layered::composite(&layers, scale_to).ok_or_else(|| RenderError::NoGeometry(id.clone()));
+            }
+            let image = layered::composite(&layers, None).ok_or_else(|| RenderError::NoGeometry(id.clone()))?;
+            let (display, local, light) = match leaves.first() {
+                Some(Leaf::Model { model, local, .. }) => (&model.display, **local, model.gui_light),
+                _ => (&[None; DisplayContext::COUNT], Affine::identity(), GuiLight::Side),
             };
-            return layered::composite(&layers, scale_to).ok_or_else(|| RenderError::NoGeometry(id.clone()));
+            let view = resolve_view(options.camera, display, Transform::IDENTITY).after(&local);
+            return Self::render_extruded(image, &view, light, options, id);
         }
 
-        self.item_scene(&leaves, size, framing, id).await
+        self.item_scene(&leaves, options, id).await
+    }
+
+    fn render_extruded(
+        image: RgbaImage,
+        view: &Affine,
+        light: GuiLight,
+        options: RenderOptions,
+        subject: &ResourceId,
+    ) -> Result<RgbaImage, RenderError> {
+        let sprite = Arc::new(Sprite::from_image(Arc::new(image)));
+        let shades = shade::shade_table(view.linear, light);
+        let mut quads = Vec::new();
+        quad::project_extruded(sprite, view, &shades, options.width, options.height, &mut quads);
+        if quads.is_empty() {
+            return Err(RenderError::NoGeometry(subject.clone()));
+        }
+        Self::frame(&mut quads, options.width, options.height, options.framing);
+        Ok(rasterize::render_image(options.width, options.height, &mut quads, true))
     }
 
     fn flat_layers<'a>(leaves: &[Leaf<'a>]) -> Option<Vec<(&'a [TextureSlot], &'a [TintSource])>> {
@@ -158,12 +233,10 @@ impl Renderer {
     async fn item_scene(
         &self,
         leaves: &[Leaf<'_>],
-        size: u32,
-        framing: Framing,
+        options: RenderOptions,
         subject: &ResourceId,
     ) -> Result<RgbaImage, RenderError> {
-        let view =
-            |display: &Option<Transform>, local: &Affine| Affine::gui(&display.unwrap_or(Transform::IDENTITY)).after(local);
+        let view = |display: &Display, local: &Affine| resolve_view(options.camera, display, Transform::IDENTITY).after(local);
 
         let mut quads = Vec::new();
         let mut elements = 0;
@@ -180,7 +253,7 @@ impl Renderer {
                             continue;
                         }
                     };
-                    let view = view(&model.display[DisplayContext::Gui as usize], local);
+                    let view = view(&model.display, local);
                     let shades = shade::shade_table(view.linear, model.gui_light);
                     let textures = self.sprites_for(model, subject).await;
                     let tints = shade::tint_table(tints, &self.caches.color_maps.grass);
@@ -192,12 +265,13 @@ impl Renderer {
                         &ModelState::default(),
                         &view,
                         &shades,
-                        size,
+                        options.width,
+                        options.height,
                         &mut quads,
                     );
                 }
                 Leaf::Special { base, local, capture: Some(capture) } => {
-                    let view = view(&base.display[DisplayContext::Gui as usize], local);
+                    let view = view(&base.display, local);
                     let shades = shade::shade_table(view.linear, base.gui_light);
                     let mats = capture::materials(&self.caches, *capture, &[], subject).await;
                     let shaders = capture::shaders(&self.caches, *capture, subject).await;
@@ -208,7 +282,8 @@ impl Renderer {
                         &view,
                         shade::lights(base.gui_light),
                         &shades,
-                        size,
+                        options.width,
+                        options.height,
                         &mut quads,
                     );
                 }
@@ -223,20 +298,40 @@ impl Renderer {
                             continue;
                         }
                     };
-                    let view = view(&base.display[DisplayContext::Gui as usize], local);
+                    let view = view(&base.display, local);
                     let shades = shade::shade_table(view.linear, base.gui_light);
                     let textures = self.sprites_for(base, subject).await;
                     elements += list.len();
-                    quad::project(list, &textures, &[], &ModelState::default(), &view, &shades, size, &mut quads);
+                    quad::project(
+                        list,
+                        &textures,
+                        &[],
+                        &ModelState::default(),
+                        &view,
+                        &shades,
+                        options.width,
+                        options.height,
+                        &mut quads,
+                    );
                 }
                 Leaf::Missing => {
                     let model = missing_resolved();
                     let Geometry::Cuboid(list) = &model.geometry else { unreachable!() };
-                    let view = view(&model.display[DisplayContext::Gui as usize], &Affine::identity());
+                    let view = view(&model.display, &Affine::identity());
                     let shades = shade::shade_table(view.linear, model.gui_light);
                     let textures = self.sprites_for(model, subject).await;
                     elements += list.len();
-                    quad::project(list, &textures, &[], &ModelState::default(), &view, &shades, size, &mut quads);
+                    quad::project(
+                        list,
+                        &textures,
+                        &[],
+                        &ModelState::default(),
+                        &view,
+                        &shades,
+                        options.width,
+                        options.height,
+                        &mut quads,
+                    );
                 }
             }
         }
@@ -244,14 +339,14 @@ impl Renderer {
         if quads.is_empty() {
             return Err(RenderError::NoGeometry(subject.clone()));
         }
-        Self::frame(&mut quads, size, framing);
+        Self::frame(&mut quads, options.width, options.height, options.framing);
         let depth = rasterize::needs_depth(leaves.len(), elements, &quads);
-        Ok(rasterize::render_image(size, size, &mut quads, depth))
+        Ok(rasterize::render_image(options.width, options.height, &mut quads, depth))
     }
 
-    fn frame(quads: &mut Vec<ScreenQuad>, size: u32, framing: Framing) {
+    fn frame(quads: &mut Vec<ScreenQuad>, width: u32, height: u32, framing: Framing) {
         if let Framing::Fit { margin } = framing {
-            let rescale = Rescale::fit(quads, size as f32, margin);
+            let rescale = Rescale::fit(quads, width as f32, height as f32, margin);
             quads.retain_mut(|quad| quad.rescale(rescale));
         }
     }
@@ -260,26 +355,43 @@ impl Renderer {
         &self,
         model: &Arc<Model>,
         tints: &[TintSource],
-        size: u32,
-        framing: Framing,
+        options: RenderOptions,
         subject: &ResourceId,
     ) -> Result<RgbaImage, RenderError> {
         match &model.geometry {
-            Geometry::GeneratedItem(slots) => layered::render(
-                &self.caches.resources,
-                &self.caches.textures,
-                slots,
-                tints,
-                &self.caches.color_maps.grass,
-                size,
-                self.diagnostics(),
-            )
-            .await
-            .ok_or_else(|| RenderError::NoGeometry(subject.clone())),
+            Geometry::GeneratedItem(slots) => {
+                if matches!(options.camera, Camera::Gui | Camera::Display(DisplayContext::Gui)) {
+                    layered::render(
+                        &self.caches.resources,
+                        &self.caches.textures,
+                        slots,
+                        tints,
+                        &self.caches.color_maps.grass,
+                        options.width,
+                        options.height,
+                        self.diagnostics(),
+                    )
+                    .await
+                    .ok_or_else(|| RenderError::NoGeometry(subject.clone()))
+                } else {
+                    let layers = layered::layers(
+                        &self.caches.resources,
+                        &self.caches.textures,
+                        slots,
+                        tints,
+                        &self.caches.color_maps.grass,
+                        self.diagnostics(),
+                    )
+                    .await;
+                    let image = layered::composite(&layers, None).ok_or_else(|| RenderError::NoGeometry(subject.clone()))?;
+                    let view = resolve_view(options.camera, &model.display, Transform::IDENTITY);
+                    Self::render_extruded(image, &view, model.gui_light, options, subject)
+                }
+            }
             Geometry::Cuboid(_) => {
                 let part = ModelPart { model: model.clone(), state: ModelState::default() };
                 let resolved_tints = shade::tint_table(tints, &self.caches.color_maps.grass);
-                self.geometry(std::slice::from_ref(&part), None, &resolved_tints, size, framing, subject)
+                self.geometry(std::slice::from_ref(&part), None, &resolved_tints, options, subject)
                     .await
             }
             Geometry::Empty => Err(RenderError::NoGeometry(subject.clone())),
@@ -291,8 +403,7 @@ impl Renderer {
         parts: &[ModelPart],
         captured: Option<Capture<'static>>,
         tints: &[u32],
-        size: u32,
-        framing: Framing,
+        options: RenderOptions,
         subject: &ResourceId,
     ) -> Result<RgbaImage, RenderError> {
         let mut tables = Vec::with_capacity(parts.len());
@@ -306,13 +417,16 @@ impl Renderer {
             ),
             None => (Vec::new(), Vec::new()),
         };
-        let (display, light) = parts.first().map_or((Transform::BLOCK_GUI, GuiLight::Side), |part| {
-            (
-                part.model.display[DisplayContext::Gui as usize].unwrap_or(Transform::BLOCK_GUI),
+        let (view, light) = match parts.first() {
+            Some(part) => (
+                resolve_view(options.camera, &part.model.display, Transform::BLOCK_GUI),
                 part.model.gui_light,
-            )
-        });
-        let view = Affine::gui(&display);
+            ),
+            None => (
+                resolve_view(options.camera, &[None; DisplayContext::COUNT], Transform::BLOCK_GUI),
+                GuiLight::Side,
+            ),
+        };
         let shades = shade::shade_table(view.linear, light);
 
         let mut quads = Vec::new();
@@ -320,7 +434,9 @@ impl Renderer {
         for (part, textures) in parts.iter().zip(&tables) {
             if let Geometry::Cuboid(list) = &part.model.geometry {
                 elements += list.len();
-                quad::project(list, textures, tints, &part.state, &view, &shades, size, &mut quads);
+                quad::project(
+                    list, textures, tints, &part.state, &view, &shades, options.width, options.height, &mut quads,
+                );
             }
         }
         if let Some(cap) = captured {
@@ -331,16 +447,17 @@ impl Renderer {
                 &view,
                 shade::lights(light),
                 &shades,
-                size,
+                options.width,
+                options.height,
                 &mut quads,
             );
         }
         if quads.is_empty() {
             return Err(RenderError::NoGeometry(subject.clone()));
         }
-        Self::frame(&mut quads, size, framing);
+        Self::frame(&mut quads, options.width, options.height, options.framing);
         let depth = rasterize::needs_depth(parts.len(), elements, &quads);
-        Ok(rasterize::render_image(size, size, &mut quads, depth))
+        Ok(rasterize::render_image(options.width, options.height, &mut quads, depth))
     }
 
     async fn sprites_for(&self, model: &Model, subject: &ResourceId) -> FastHashMap<String, Arc<Sprite>> {

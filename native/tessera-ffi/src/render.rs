@@ -5,7 +5,8 @@ use std::sync::Arc;
 use std::{panic, ptr, slice};
 use tessera::encode::{self, Bounds};
 use tessera::resource::ResourceId;
-use tessera::scene::{FlatResolution, Framing, RenderError};
+use tessera::resource::model::DisplayContext;
+use tessera::scene::{Camera, FlatResolution, Framing, RenderError, RenderOptions};
 use tokio::task::JoinSet;
 
 #[repr(C)]
@@ -16,13 +17,25 @@ pub struct RenderRequest {
     /// Blockstate props or `null` for items and models
     props: *const u8,
     props_len: usize,
-    size: u32,
+    width: u32,
+    height: u32,
     margin: f32,
+    cam_yaw: f32,
+    cam_pitch: f32,
+    cam_roll: f32,
+    cam_zoom: f32,
+    cam_target_x: f32,
+    cam_target_y: f32,
+    cam_target_z: f32,
     kind: u8,
     framing: u8,
     encode: u8,
     /// Only read for items
     flat: u8,
+    /// 0 = Gui, 1 = Display, 2 = Custom
+    camera: u8,
+    /// Only read when camera == CAMERA_DISPLAY
+    display_context: u8,
 }
 
 const KIND_ITEM: u8 = 0;
@@ -32,6 +45,9 @@ const FRAMING_GUI: u8 = 0;
 const FRAMING_FIT: u8 = 1;
 const FLAT_REQUESTED: u8 = 0;
 const FLAT_NATIVE: u8 = 1;
+const CAMERA_GUI: u8 = 0;
+const CAMERA_DISPLAY: u8 = 1;
+const CAMERA_CUSTOM: u8 = 2;
 
 enum Request {
     Item { id: ResourceId, flat: FlatResolution },
@@ -40,8 +56,7 @@ enum Request {
 }
 
 struct OutputOptions {
-    size: u32,
-    framing: Framing,
+    render: RenderOptions,
     encode: bool,
 }
 
@@ -86,8 +101,8 @@ impl From<RenderError> for Failure {
 
 impl RenderRequest {
     unsafe fn decode(&self) -> Result<(Request, OutputOptions), String> {
-        if self.size == 0 {
-            return Err("Render size must be positive".to_string());
+        if self.width == 0 || self.height == 0 {
+            return Err("Render dimensions must be positive".to_string());
         }
         // SAFETY: JVM passes a live segment of len bytes. Arena::allocateFrom encodes to utf-8
         let id: ResourceId = unsafe { str::from_utf8_unchecked(slice::from_raw_parts(self.id, self.id_len)) }
@@ -98,6 +113,31 @@ impl RenderRequest {
             FRAMING_GUI => Framing::Gui,
             FRAMING_FIT => Framing::Fit { margin: self.margin },
             _ => return Err(format!("Invalid framing value: {}", self.framing)),
+        };
+        let camera = match self.camera {
+            CAMERA_GUI => Camera::Gui,
+            CAMERA_DISPLAY => {
+                let ctx = DisplayContext::from_u8(self.display_context)
+                    .ok_or_else(|| format!("Invalid display context value: {}", self.display_context))?;
+                Camera::Display(ctx)
+            }
+            CAMERA_CUSTOM => {
+                if !self.cam_zoom.is_finite() || self.cam_zoom <= 0.0 {
+                    return Err(format!("Camera zoom must be finite and positive: {}", self.cam_zoom));
+                }
+                if !self.cam_yaw.is_finite()
+                    || !self.cam_pitch.is_finite()
+                    || !self.cam_roll.is_finite()
+                    || !self.cam_target_x.is_finite()
+                    || !self.cam_target_y.is_finite()
+                    || !self.cam_target_z.is_finite()
+                {
+                    return Err("Camera parameters must be finite".to_string());
+                }
+                Camera::custom(self.cam_yaw, self.cam_pitch, self.cam_roll, self.cam_zoom)
+                    .with_target([self.cam_target_x, self.cam_target_y, self.cam_target_z])
+            }
+            _ => return Err(format!("Invalid camera value: {}", self.camera)),
         };
         let request = match self.kind {
             KIND_ITEM => {
@@ -121,7 +161,10 @@ impl RenderRequest {
             _ => return Err(format!("Invalid request kind: {}", self.kind)),
         };
 
-        Ok((request, OutputOptions { size: self.size, framing, encode }))
+        let render = RenderOptions::dimensions(self.width, self.height)
+            .camera(camera)
+            .framing(framing);
+        Ok((request, OutputOptions { render, encode }))
     }
 }
 
@@ -179,13 +222,13 @@ pub unsafe extern "C" fn tessera_render(
                 // SAFETY: JVM passes strings encoded to utf-8 via Arena::allocateFrom
                 match unsafe { req.decode() } {
                     Ok((req, output_options)) => {
-                        let OutputOptions { size, framing, encode: wants_encode } = output_options;
+                        let OutputOptions { render, encode: wants_encode } = output_options;
                         let renderer = Arc::clone(&renderer.inner);
                         tasks.spawn(async move {
                             let image = match req {
-                                Request::Item { id, flat } => renderer.render_item(&id, size, framing, flat).await,
-                                Request::Model(id) => renderer.render_model(&id, size, framing).await,
-                                Request::BlockState { id, props } => renderer.render_blockstate(&id, &props, size, framing).await,
+                                Request::Item { id, flat } => renderer.render_item(&id, render, flat).await,
+                                Request::Model(id) => renderer.render_model(&id, render).await,
+                                Request::BlockState { id, props } => renderer.render_blockstate(&id, &props, render).await,
                             };
 
                             let image = match image {
