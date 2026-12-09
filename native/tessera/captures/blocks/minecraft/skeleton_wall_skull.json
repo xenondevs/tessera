@@ -1,13 +1,13 @@
 {
   "format": 1,
-  "minecraft": "26.3",
+  "minecraft": "26.4",
   "block": "minecraft:skeleton_wall_skull",
   "materials": [
     {
       "texture": {
         "path": "minecraft:textures/entity/skeleton/skeleton.png"
       },
-      "pipeline": "minecraft:pipeline/entity_cutout_z_offset",
+      "pipeline": "minecraft:pipeline/entity_cutout",
       "cull": false,
       "blend": false,
       "alpha_cutout": 0.1,

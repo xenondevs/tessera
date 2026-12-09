@@ -1,13 +1,13 @@
 {
   "format": 1,
-  "minecraft": "26.3",
+  "minecraft": "26.4",
   "item": "minecraft:piglin_head",
   "materials": [
     {
       "texture": {
         "path": "minecraft:textures/entity/piglin/piglin.png"
       },
-      "pipeline": "minecraft:pipeline/entity_cutout_z_offset",
+      "pipeline": "minecraft:pipeline/entity_cutout",
       "cull": false,
       "blend": false,
       "alpha_cutout": 0.1,

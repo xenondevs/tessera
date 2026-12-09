@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "minecraft": "26.3",
+  "minecraft": "26.4",
   "block": "minecraft:gray_banner",
   "materials": [
     {
@@ -18,7 +18,7 @@
       "texture": {
         "sprite": "minecraft:entity/banner/base"
       },
-      "pipeline": "minecraft:pipeline/banner_pattern",
+      "pipeline": "minecraft:pipeline/entity_banner_pattern",
       "cull": true,
       "blend": true,
       "depth_write": false,

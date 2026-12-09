@@ -26,7 +26,7 @@ internal fun RenderType.readMaterial(
     lightEmission: Int
 ): ReadMaterial {
     val setup = state
-    val pipeline = pipeline()
+    val pipeline = nonOitPipeline
     
     if (setup.textures.keys.any { it != MAIN_SAMPLER } || setup.textureTransform !== TextureTransform.DEFAULT_TEXTURING)
         return ReadMaterial.Undescribable(DiscardReason.UNSUPPORTED_RENDER_SETUP)
@@ -38,7 +38,7 @@ internal fun RenderType.readMaterial(
         else -> return ReadMaterial.Undescribable(DiscardReason.UNSUPPORTED_RENDER_SETUP)
     }
     
-    val depth = pipeline.depthStencilState?.takeIf { it.depthTest == CompareOp.GREATER_THAN_OR_EQUAL }
+    val depth = pipeline.depthStencilState?.takeIf { it.depthTest == CompareOp.GREATER_THAN_OR_EQUAL && it.stencilTest == null }
         ?: return ReadMaterial.Undescribable(DiscardReason.UNSUPPORTED_RENDER_SETUP)
     
     val depthBias = if (depth.depthBiasScaleFactor != 0f || depth.depthBiasConstant != 0f) {

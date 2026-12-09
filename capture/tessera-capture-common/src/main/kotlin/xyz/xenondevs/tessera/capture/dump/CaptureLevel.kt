@@ -55,8 +55,6 @@ class CaptureLevel(
     access,
     access.lookupOrThrow(Registries.DIMENSION_TYPE).getOrThrow(BuiltinDimensionTypes.OVERWORLD),
     true,
-    false,
-    0L,
     0
 ) {
     
@@ -99,9 +97,7 @@ class CaptureLevel(
     
     override fun playSeededSound(except: Entity?, sourceEntity: Entity, sound: Holder<SoundEvent>, source: SoundSource, volume: Float, pitch: Float, seed: Long) = Unit
     
-    override fun explode(source: Entity?, damageSource: DamageSource?, damageCalculator: ExplosionDamageCalculator?, x: Double, y: Double, z: Double, r: Float, fire: Boolean, interactionType: ExplosionInteraction, smallExplosionParticles: ParticleOptions, largeExplosionParticles: ParticleOptions, blockParticles: WeightedList<ExplosionParticleInfo>, explosionSound: Holder<SoundEvent>) = Unit
-    
-    override fun gatherChunkSourceStats() = ""
+    override fun explode(source: Entity?, damageSource: DamageSource?, damageCalculator: ExplosionDamageCalculator?, x: Double, y: Double, z: Double, r: Float, fire: Boolean, interactionType: ExplosionInteraction, smallExplosionParticles: ParticleOptions?, largeExplosionParticles: ParticleOptions?, blockParticles: WeightedList<ExplosionParticleInfo>, explosionSound: Holder<SoundEvent>?) = Unit
     
     override fun setRespawnData(respawnData: LevelData.RespawnData) = Unit
     
@@ -139,7 +135,7 @@ class CaptureLevel(
     
     override fun gameEvent(gameEvent: Holder<GameEvent>, position: Vec3, context: GameEvent.Context) = Unit
     
-    override fun getUncachedNoiseBiome(quartX: Int, quartY: Int, quartZ: Int): Holder<Biome> {
+    override fun getUncachedBiome(x: Int, y: Int, z: Int): Holder<Biome> {
         TODO("Not yet implemented")
     }
     
