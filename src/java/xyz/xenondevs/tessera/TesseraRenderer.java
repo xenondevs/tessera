@@ -12,6 +12,7 @@ import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 import static java.lang.foreign.ValueLayout.ADDRESS;
 import static java.lang.foreign.ValueLayout.JAVA_BYTE;
@@ -88,6 +89,7 @@ public class TesseraRenderer implements AutoCloseable {
     }
     
     private final AtomicBoolean closed = new AtomicBoolean();
+    private final ReentrantReadWriteLock lock = new ReentrantReadWriteLock();
     private final List<ResourcePack> packs;
     private final MemorySegment handle;
     
@@ -126,20 +128,29 @@ public class TesseraRenderer implements AutoCloseable {
     }
     
     public List<RenderResult> render(List<? extends RenderRequest> requests) throws Throwable {
-        if (closed.get())
-            throw new IllegalStateException("Renderer is closed");
-        if (requests.isEmpty())
+        if (requests.isEmpty()) {
+            if (closed.get())
+                throw new IllegalStateException("Renderer is closed");
             return List.of();
+        }
         
         var batch = new Batch(requests);
         int status;
-        try (var arena = Arena.ofConfined()) {
-            var array = arena.allocate(REQUEST, requests.size());
-            for (int i = 0; i < requests.size(); ++i) {
-                write(array.asSlice(i * REQUEST.byteSize(), REQUEST), requests.get(i), arena);
+        var readLock = lock.readLock();
+        readLock.lock();
+        try {
+            if (closed.get())
+                throw new IllegalStateException("Renderer is closed");
+            try (var arena = Arena.ofConfined()) {
+                var array = arena.allocate(REQUEST, requests.size());
+                for (int i = 0; i < requests.size(); ++i) {
+                    write(array.asSlice(i * REQUEST.byteSize(), REQUEST), requests.get(i), arena);
+                }
+                var onResult = LINKER.upcallStub(ON_RESULT.bindTo(batch), RESULT_DESCRIPTOR, arena);
+                status = (int) RENDER.invokeExact(handle, array, (long) requests.size(), onResult);
             }
-            var onResult = LINKER.upcallStub(ON_RESULT.bindTo(batch), RESULT_DESCRIPTOR, arena);
-            status = (int) RENDER.invokeExact(handle, array, (long) requests.size(), onResult);
+        } finally {
+            readLock.unlock();
         }
         
         rethrowPackErrors(false);
@@ -149,7 +160,7 @@ public class TesseraRenderer implements AutoCloseable {
             case 1 -> throw batch.failure != null
                 ? batch.failure
                 : new IllegalStateException("An unknown error occurred during rendering");
-            default -> throw new IllegalArgumentException(TesseraNative.lastError());
+            default -> throw new IllegalStateException(TesseraNative.lastError());
         }
         return List.of(batch.results);
     }
@@ -231,18 +242,25 @@ public class TesseraRenderer implements AutoCloseable {
     
     @Override
     public void close() {
-        if (!closed.compareAndSet(false, true))
-            return;
+        var writeLock = lock.writeLock();
+        writeLock.lock();
         try {
-            DESTROY_RENDERER.invokeExact(handle);
-        } catch (Throwable ex) {
-            throw new AssertionError("Destroying the native renderer failed", ex);
+            if (!closed.compareAndSet(false, true))
+                return;
+            try {
+                DESTROY_RENDERER.invokeExact(handle);
+            } catch (Throwable ex) {
+                throw new AssertionError("Destroying the native renderer failed", ex);
+            } finally {
+                closePacks();
+            }
+        } finally {
+            writeLock.unlock();
         }
-        closePacks();
     }
     
     private void closePacks() {
-        packs.forEach(ResourcePack::close);
+        packs.forEach(ResourcePack::closeOwned);
     }
     
     private static final class Batch {

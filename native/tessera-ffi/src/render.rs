@@ -104,6 +104,16 @@ impl RenderRequest {
         if self.width == 0 || self.height == 0 {
             return Err("Render dimensions must be positive".to_string());
         }
+        if (self.width as usize)
+            .checked_mul(self.height as usize)
+            .and_then(|pixels| pixels.checked_mul(4))
+            .is_none_or(|bytes| bytes > isize::MAX as usize)
+        {
+            return Err(format!(
+                "Render dimensions overflow buffer size: {}x{}",
+                self.width, self.height
+            ));
+        }
         // SAFETY: JVM passes a live segment of len bytes. Arena::allocateFrom encodes to utf-8
         let id: ResourceId = unsafe { str::from_utf8_unchecked(slice::from_raw_parts(self.id, self.id_len)) }
             .parse()
@@ -111,7 +121,12 @@ impl RenderRequest {
         let encode = self.encode != 0;
         let framing = match self.framing {
             FRAMING_GUI => Framing::Gui,
-            FRAMING_FIT => Framing::Fit { margin: self.margin },
+            FRAMING_FIT => {
+                if !self.margin.is_finite() || self.margin >= 0.5 {
+                    return Err(format!("Fit margin must be finite and below 0.5: {}", self.margin));
+                }
+                Framing::Fit { margin: self.margin }
+            }
             _ => return Err(format!("Invalid framing value: {}", self.framing)),
         };
         let camera = match self.camera {

@@ -47,7 +47,7 @@ thread_local! {
 }
 
 pub fn render_image(width: u32, height: u32, quads: &mut [ScreenQuad], depth: bool) -> RgbaImage {
-    let len = (width * height) as usize;
+    let len = (width as usize) * (height as usize);
     if !depth || len > RETAINED_DEPTH {
         let mut depth_buffer = if depth { vec![f32::INFINITY; len] } else { Vec::new() };
         return render_into(width, height, quads, depth, &mut depth_buffer);
@@ -60,7 +60,7 @@ pub fn render_image(width: u32, height: u32, quads: &mut [ScreenQuad], depth: bo
 }
 
 fn render_into(width: u32, height: u32, quads: &mut [ScreenQuad], depth: bool, depth_buffer: &mut [f32]) -> RgbaImage {
-    let len = (width * height) as usize;
+    let len = (width as usize) * (height as usize);
     let mut image = RgbaImage::new(width, height);
 
     // SAFETY: u32 is obviously aligned for u8

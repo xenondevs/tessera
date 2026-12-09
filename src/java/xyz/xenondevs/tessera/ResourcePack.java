@@ -32,17 +32,21 @@ public abstract sealed class ResourcePack implements AutoCloseable permits Direc
     
     @Override
     public final void close() {
-        int prev = state.getAndSet(CLOSED);
-        if (prev == CLOSED)
+        if (!state.compareAndSet(OPEN, CLOSED))
             return;
-        if (prev == OPEN) {
-            try {
-                DESTROY_PACK.invokeExact(handle());
-            } catch (Throwable ex) {
-                throw new IllegalStateException("Destroying the native pack failed", ex);
-            }
+        try {
+            DESTROY_PACK.invokeExact(handle());
+        } catch (Throwable ex) {
+            throw new IllegalStateException("Destroying the native pack failed", ex);
+        } finally {
+            release();
         }
-        release();
+    }
+    
+    final void closeOwned() {
+        if (state.compareAndSet(OWNED, CLOSED)) {
+            release();
+        }
     }
     
     

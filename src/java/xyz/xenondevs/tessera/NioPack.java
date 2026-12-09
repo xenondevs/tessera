@@ -91,11 +91,16 @@ public final class NioPack extends ResourcePack {
     }
     
     private int list(MemorySegment sink) {
+        var sep = root.getFileSystem().getSeparator();
+        boolean normalize = !"/".equals(sep);
         try (var walk = Files.walk(root); var scratch = Arena.ofConfined()) {
             var iter = walk.filter(Files::isRegularFile).iterator();
             while (iter.hasNext()) {
                 var file = iter.next();
-                var str = scratch.allocateFrom(root.relativize(file).toString());
+                var rel = root.relativize(file).toString();
+                if (normalize)
+                    rel = rel.replace(sep, "/");
+                var str = scratch.allocateFrom(rel);
                 PUSH_STRINGS.invokeExact(sink, str, str.byteSize() - 1); // appended \0
             }
             return 0;
