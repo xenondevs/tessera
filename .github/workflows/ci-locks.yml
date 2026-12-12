@@ -26,4 +26,4 @@ jobs:
           sha256: 209d955d6abeeeb0e858687b6cafe9a869186ca1de205a5e1c30f70bb2030d82
 
       - name: Check scripts
-        run: nix shell .#tools.nushell --command nu --no-config-file -c 'use .github/scripts/make-manifest.nu'
+        run: nix shell .#tools.nushell --command nu --no-config-file -c 'use .github/scripts/make-manifest.nu; use .github/scripts/release-notes.nu; use .github/scripts/bump.nu'

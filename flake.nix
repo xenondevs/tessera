@@ -67,6 +67,24 @@
 
       legacyPackages.${system} = { inherit tools; };
 
+      apps.${system}.bump = {
+        type = "app";
+        program = lib.getExe (
+          pkgs.writeShellApplication {
+            name = "bump";
+            runtimeInputs = [
+              tools.nushell
+              pkgs.git
+              rustToolchain
+            ];
+            text = ''
+              cd "$(git rev-parse --show-toplevel)"
+              exec nu --no-config-file ${./.github/scripts/bump.nu} "$@"
+            '';
+          }
+        );
+      };
+
       devShells.${system}.default = pkgs.mkShell {
         packages = [
           (rustToolchain.override {

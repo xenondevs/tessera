@@ -239,12 +239,26 @@ jobs:
           name: signed
           path: dist
 
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ByteZ1337/setup-nix@v1.0.0
+        with:
+          implementation: lix
+          version: 2.96.0
+          sha256: 209d955d6abeeeb0e858687b6cafe9a869186ca1de205a5e1c30f70bb2030d82
+
+      - name: Install Nushell
+        run: echo "$(nix build --no-link --print-out-paths .#tools.nushell)/bin" >> "$GITHUB_PATH"
+
       - name: GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: >
-          gh release create "$GITHUB_REF_NAME" dist/*
-          --repo "$GITHUB_REPOSITORY"
-          --verify-tag
-          --title "Tessera ${GITHUB_REF_NAME#v}"
-          --generate-notes
+        run: |
+          nu .github/scripts/release-notes.nu "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" > "$RUNNER_TEMP/notes.md"
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --verify-tag \
+            --title "Tessera ${GITHUB_REF_NAME#v}" \
+            --notes-file "$RUNNER_TEMP/notes.md"
