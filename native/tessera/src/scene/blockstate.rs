@@ -62,3 +62,33 @@ pub fn parts<'a>(model: &'a BlockStateModel, props: &StateQuery) -> Vec<&'a Mode
             .collect(),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_bare_and_qualified_properties() {
+        for props in ["north=up,powered=false", " test:wire[ powered = false, north=up ] "] {
+            let query = StateQuery::parse(props);
+            assert_eq!(query.get("north"), Some("up"));
+            assert_eq!(query.get("powered"), Some("false"));
+            assert_eq!(query.get("east"), None);
+        }
+    }
+
+    #[test]
+    fn multipart_terms_require_present_properties() {
+        let mut json = br#"{"AND":[{"north":"side|up"},{"OR":[{"powered":"!true"},{"east":"up"}]}]}"#.to_vec();
+        let cond: Condition = simd_json::from_slice(&mut json).unwrap();
+        for (props, matches) in [
+            ("north=up,powered=false", true),
+            ("north=side,east=up", true),
+            ("north=none,east=up", false),
+            ("north=up,powered=true", false),
+            ("north=side", false),
+        ] {
+            assert_eq!(cond.matches(&StateQuery::parse(props)), matches, "{props}");
+        }
+    }
+}

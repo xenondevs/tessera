@@ -5,6 +5,7 @@
     fileset = lib.fileset.unions [
       (craneLib.fileset.commonCargoSources ../native)
       ../native/tessera/captures
+      ../native/tessera/tests
       # tessera/build.rs reads the minecraft version from here
       ../gradle/libs.versions.toml
     ];

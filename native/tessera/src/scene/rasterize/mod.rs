@@ -179,3 +179,6 @@ pub(crate) fn render(out: &mut Canvas, quads: &mut [ScreenQuad], depth: bool) {
 pub fn needs_depth(part_count: usize, element_count: usize, quads: &[ScreenQuad]) -> bool {
     part_count > 1 || element_count > 1 || quads.iter().any(|q| q.sprite.blend == Blend::Translucent)
 }
+
+#[cfg(test)]
+mod tests;

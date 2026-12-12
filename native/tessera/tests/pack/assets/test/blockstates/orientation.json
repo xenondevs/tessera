@@ -1,0 +1,8 @@
+{
+  "variants": {
+    "rotation=none": {"model": "test:child"},
+    "rotation=y": {"model": "test:child", "y": 90, "uvlock": true},
+    "rotation=x": {"model": "test:child", "x": 90, "uvlock": true},
+    "rotation=both": {"model": "test:child", "x": 270, "y": 180, "uvlock": true}
+  }
+}

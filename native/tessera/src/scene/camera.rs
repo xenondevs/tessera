@@ -83,3 +83,101 @@ impl Camera {
         Affine { linear, translation: -(linear * target) }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::resource::model::Transform;
+
+    fn assert_vec_eq(a: Vec3, b: Vec3, eps: f32) {
+        assert!((a - b).mag() < eps, "vectors differ: {a:?} vs {b:?} (diff {})", (a - b).mag());
+    }
+
+    #[test]
+    fn isometric_matches_block_gui() {
+        let gui = Affine::gui(&Transform::BLOCK_GUI);
+        let Camera::Custom { yaw, pitch, roll, zoom, target } = Camera::ISOMETRIC else {
+            unreachable!();
+        };
+        let iso = Camera::custom_view(yaw, pitch, roll, zoom, target);
+        for p in [
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(0.5, 0.5, 0.5),
+            Vec3::new(1.0, 1.0, 1.0),
+        ] {
+            assert_vec_eq(gui.apply(p), iso.apply(p), 1e-5);
+        }
+    }
+
+    #[test]
+    fn look_at_round_trips_view_axes() {
+        let target = Vec3::new(2.0, 3.0, -1.0);
+        let from = target + Vec3::new(3.0, 4.0, -5.0);
+        let zoom = 0.5;
+        let Camera::Custom { yaw, pitch, roll, zoom: z, target: t } = Camera::look_at(from, target, Vec3::unit_y(), zoom) else {
+            unreachable!();
+        };
+        let view = Camera::custom_view(yaw, pitch, roll, z, t);
+
+        // Target maps to view origin
+        assert_vec_eq(view.apply(target), Vec3::zero(), 1e-5);
+        // Camera pos maps to +z in view space
+        let cam_view = view.apply(from);
+        assert!(cam_view.x.abs() < 1e-4 && cam_view.y.abs() < 1e-4 && cam_view.z > 0.0);
+    }
+
+    #[test]
+    fn look_at_handles_top_down() {
+        let target = Vec3::new(0.5, 0.5, 0.5);
+        let from = Vec3::new(0.5, 5.5, 0.5);
+        let Camera::Custom { yaw, pitch, roll, zoom, target: t } = Camera::look_at(from, target, Vec3::unit_y(), 1.0) else {
+            unreachable!();
+        };
+        assert!((pitch - 90.0).abs() < 1e-4);
+        let view = Camera::custom_view(yaw, pitch, roll, zoom, t);
+        assert_vec_eq(view.apply(target), Vec3::zero(), 1e-5);
+        let cam_view = view.apply(from);
+        assert!(cam_view.x.abs() < 1e-4 && cam_view.y.abs() < 1e-4 && cam_view.z > 0.0);
+    }
+
+    #[test]
+    fn look_at_matches_an_independent_orthonormal_frame() {
+        let center = Vec3::new(0.5, -1.25, 2.);
+        let up = Vec3::new(1., 3., -2.);
+        for x in -2..=2 {
+            for y in -2..=2 {
+                for z in -2..=2 {
+                    let offset = Vec3::new(x as f32, y as f32, z as f32);
+                    if offset == Vec3::zero() {
+                        continue;
+                    }
+                    let back = offset.normalized();
+                    let right = up.cross(back).normalized();
+                    let vertical = back.cross(right);
+                    let Camera::Custom { yaw, pitch, roll, zoom, target } = Camera::look_at(center + offset, center, up, 1.75)
+                    else {
+                        unreachable!()
+                    };
+                    let view = Camera::custom_view(yaw, pitch, roll, zoom, target);
+                    for (axis, expected) in [(right, Vec3::unit_x()), (vertical, Vec3::unit_y()), (back, Vec3::unit_z())] {
+                        assert_vec_eq(view.apply(center + axis), expected * 1.75, 1e-5);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn coincident_camera_and_target_have_a_finite_fallback() {
+        let center = Vec3::new(2., 5., -1.);
+        let Camera::Custom { yaw, pitch, roll, zoom, target } = Camera::look_at(center, center, Vec3::zero(), 1.) else {
+            unreachable!()
+        };
+        let view = Camera::custom_view(yaw, pitch, roll, zoom, target);
+        assert_vec_eq(view.apply(center), Vec3::zero(), 1e-6);
+        assert_vec_eq(view.apply(center + Vec3::unit_z()), Vec3::unit_z(), 1e-6);
+    }
+}

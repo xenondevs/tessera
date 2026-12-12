@@ -1,0 +1,11 @@
+{
+  "variants": {
+    "on=true": {
+      "model": "test:child",
+      "y": 90
+    },
+    "on=false": {
+      "model": "test:cube"
+    }
+  }
+}

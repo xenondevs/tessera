@@ -1,0 +1,47 @@
+{
+  "parent": "test:child",
+  "elements": [
+    {
+      "from": [
+        3,
+        1,
+        7
+      ],
+      "to": [
+        14,
+        14,
+        9
+      ],
+      "rotation": {
+        "origin": [
+          8,
+          8,
+          8
+        ],
+        "axis": "y",
+        "angle": 22.5,
+        "rescale": true
+      },
+      "faces": {
+        "north": {
+          "texture": "#north"
+        },
+        "east": {
+          "texture": "#east"
+        },
+        "south": {
+          "texture": "#south"
+        },
+        "west": {
+          "texture": "#west"
+        },
+        "up": {
+          "texture": "#up"
+        },
+        "down": {
+          "texture": "#down"
+        }
+      }
+    }
+  ]
+}

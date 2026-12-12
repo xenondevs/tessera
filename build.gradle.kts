@@ -47,6 +47,9 @@ java {
 
 dependencies {
     compileOnlyApi("org.jspecify:jspecify:1.0.1")
+    testImplementation(platform("org.junit:junit-bom:5.13.4"))
+    testImplementation("org.junit.jupiter:junit-jupiter")
+    testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
 
 publishing {
@@ -60,4 +63,20 @@ publishing {
 
 tasks.named("publishMavenPublicationToXenondevsRepository") {
     dependsOn(":tessera-native:publishNativePublicationToXenondevsRepository")
+}
+
+val buildTestNative by tasks.registering(Exec::class) {
+    workingDir("native")
+    commandLine("cargo", "build", "--locked", "-p", "tessera-ffi", "--target-dir", "target")
+}
+
+tasks.test {
+    useJUnitPlatform()
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+    val overridePath = providers.gradleProperty("nativeLibrary").orNull
+    if (overridePath == null) dependsOn(buildTestNative)
+    val library = file(overridePath ?: "native/target/debug/${System.mapLibraryName("tessera_ffi")}")
+    inputs.file(library)
+    inputs.dir("native/tessera/tests/pack")
+    systemProperty("tessera.native.path", library.absolutePath)
 }

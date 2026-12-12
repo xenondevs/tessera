@@ -1,0 +1,7 @@
+{
+  "parent": "minecraft:builtin/generated",
+  "textures": {
+    "layer0": "test:corners"
+  },
+  "gui_light": "front"
+}

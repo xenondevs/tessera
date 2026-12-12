@@ -1,0 +1,23 @@
+{
+  "parent": "test:cube",
+  "elements": [
+    {
+      "from": [0, 0, 0],
+      "to": [16, 8, 16],
+      "faces": {
+        "north": {"texture": "#north"},
+        "east": {"texture": "#east"},
+        "up": {"texture": "#up"}
+      }
+    },
+    {
+      "from": [0, 8, 8],
+      "to": [16, 16, 16],
+      "faces": {
+        "north": {"texture": "#south"},
+        "east": {"texture": "#west"},
+        "up": {"texture": "#down"}
+      }
+    }
+  ]
+}

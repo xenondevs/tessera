@@ -85,7 +85,7 @@ impl ColorMaps {
 
         let paths: Vec<_> = Self::MAPS
             .iter()
-            .map(|(path, _)| ResourceId::new_const("minecraft", path).texture_path())
+            .map(|(path, _)| ResourceId::from_static("minecraft", path).texture_path())
             .collect();
         let mut bytes = rm.read_many(&paths).await;
 

@@ -726,3 +726,65 @@ pub(crate) fn project_extruded(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quarter_turns_preserve_pivot_and_distances() {
+        let pivot = Vec3::new(0.25, 0.5, 0.75);
+        let point = Vec3::new(-1.0, 3.25, 2.0);
+        for rotation in [rot_x, rot_y, rot_z] {
+            let turn = Affine::about(rotation(Quadrant::R90), pivot);
+            assert_eq!(turn.apply(pivot), pivot);
+            assert_eq!((turn.apply(point) - pivot).mag(), (point - pivot).mag());
+            let half = turn.after(&turn);
+            assert_eq!(half.apply(point), Affine::about(rotation(Quadrant::R180), pivot).apply(point));
+            assert_eq!(half.after(&half).apply(point), point);
+        }
+    }
+
+    #[test]
+    fn uv_lock_restores_the_destination_frame_for_every_cube_rotation() {
+        use Quadrant::*;
+        let angles = [R0, R90, R180, R270];
+        let mut rotations = Vec::new();
+        for x in angles {
+            for y in angles {
+                for z in angles {
+                    let rotation = rot_z(z) * rot_y(y) * rot_x(x);
+                    if !rotations.contains(&rotation) {
+                        rotations.push(rotation);
+                    }
+                }
+            }
+        }
+        assert_eq!(rotations.len(), 24);
+        for rotation in rotations {
+            for face in Direction::ALL {
+                let frame = uv_local_to_global(face);
+                assert_eq!(frame * Vec3::unit_z(), face.unit());
+                let normal = rotation * face.unit();
+                let destination = Direction::ALL.into_iter().find(|d| d.unit() == normal).unwrap();
+                let lock = uv_lock_matrix(rotation, face).unwrap();
+                assert!(angles.map(rot_z).contains(&lock));
+                assert_eq!(rotation * frame * lock, uv_local_to_global(destination));
+                assert_eq!(uv_lock_matrix(rotation.transposed(), destination).unwrap(), lock.transposed());
+            }
+        }
+    }
+
+    #[test]
+    fn transformed_normals_remain_perpendicular_under_nonuniform_scaling() {
+        let u = Vec3::new(1.0, 2.0, -1.0);
+        let v = Vec3::new(-1.0, 1.0, 3.0);
+        for scale in [Vec3::new(0.25, 2.0, 8.0), Vec3::new(-3.0, 0.5, 1.0)] {
+            let transform = Mat3::from_rotation_y(0.73) * Mat3::from_nonuniform_scale(scale);
+            let normal = (normal_matrix(transform) * u.cross(v)).normalized();
+            for tangent in [u, v] {
+                assert!(normal.dot((transform * tangent).normalized()).abs() < 1e-6);
+            }
+        }
+    }
+}

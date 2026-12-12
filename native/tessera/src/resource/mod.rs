@@ -22,7 +22,7 @@ pub struct ResourceId {
 }
 
 impl ResourceId {
-    pub const fn new_const(namespace: &'static str, path: &'static str) -> Self {
+    pub const fn from_static(namespace: &'static str, path: &'static str) -> Self {
         Self {
             namespace: Cow::Borrowed(namespace),
             path: Cow::Borrowed(path),

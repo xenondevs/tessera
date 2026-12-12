@@ -67,3 +67,39 @@ pub fn find_item<'a>(items: &[&'a Item<'a>], item: &ResourceId) -> Option<Captur
 
     Some(Capture { materials: entry.materials, draws: entry.draws })
 }
+
+#[cfg(all(test, feature = "embedded-assets"))]
+mod tests {
+    use super::*;
+    use crate::capture::tables::{BLOCKS, ITEMS};
+
+    #[test]
+    fn generated_tables_are_searchable() {
+        let diag = Diagnostics::new();
+        assert!(!BLOCKS.is_empty() && !ITEMS.is_empty());
+        for block in &BLOCKS {
+            let id = ResourceId::from_static(block.namespace, block.path);
+            for state in block.states {
+                let (_, capture) = lookup_block(&id, &StateQuery::parse(state.key), &diag).unwrap();
+                assert!(std::ptr::eq(capture.draws, state.draws), "{id}[{}]", state.key);
+            }
+        }
+        for item in &ITEMS {
+            let id = ResourceId::from_static(item.namespace, item.path);
+            assert!(std::ptr::eq(lookup_item(&id).unwrap().draws, item.draws), "{id}");
+        }
+        assert!(diag.is_empty());
+    }
+
+    #[test]
+    fn chest_properties_are_order_independent_and_required() {
+        let id = ResourceId::from_static("minecraft", "chest");
+        let diag = Diagnostics::new();
+        let full = StateQuery::parse("waterlogged=false,type=single,facing=north");
+        let (_, chest) = lookup_block(&id, &full, &diag).unwrap();
+        assert!(!chest.draws.is_empty());
+        assert!(diag.is_empty());
+        assert!(lookup_block(&id, &StateQuery::parse("type=single"), &diag).is_none());
+        assert!(!diag.is_empty());
+    }
+}

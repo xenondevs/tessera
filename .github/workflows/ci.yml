@@ -3,18 +3,23 @@ name: ci
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-    paths: &native
+    paths: &core
       - 'native/**'
+      - 'src/**'
+      - 'buildSrc/**'
+      - 'build.gradle.kts'
+      - 'settings.gradle.kts'
+      - 'gradle.properties'
+      - 'gradle/**'
+      - 'gradlew'
       - 'rust-toolchain.toml'
       - 'flake.nix'
       - 'flake.lock'
       - 'nix/**'
-      # native build script reads the minecraft version from here
-      - 'gradle/libs.versions.toml'
       - '.github/workflows/ci.yml'
   push:
     branches: [master]
-    paths: *native
+    paths: *core
 
 permissions:
   contents: read
@@ -45,10 +50,24 @@ jobs:
         run: nix build .#default --print-build-logs
 
       - name: Clippy
-        run: nix build .#checks.x86_64-linux.clippy --print-build-logs
+        run: nix build --no-link .#checks.x86_64-linux.clippy --print-build-logs
 
-      - name: Test
-        run: nix build .#checks.x86_64-linux.test --print-build-logs
+      - name: Rust tests
+        run: nix build --no-link .#checks.x86_64-linux.test --print-build-logs
+
+      - name: Install Java
+        run: |
+          nix build --no-link .#tools.jdk
+          java_home="$(nix eval --raw .#tools.jdk.home)"
+          echo "JAVA_HOME=$java_home" >> "$GITHUB_ENV"
+          echo "$java_home/bin" >> "$GITHUB_PATH"
+
+      - uses: gradle/actions/setup-gradle@v6.4.1
+        with:
+          validate-wrappers: true
+
+      - name: JVM integration tests
+        run: ./gradlew -PpublishOnly :test -PnativeLibrary="$PWD/result/tessera_ffi-linux-x86_64-v2.so"
 
       - name: Push to cache
         if: github.event_name == 'push' && github.ref == 'refs/heads/master'

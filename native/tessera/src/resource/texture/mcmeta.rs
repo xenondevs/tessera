@@ -97,3 +97,30 @@ impl RawTextureMeta {
 fn default_frametime() -> NonZeroU32 {
     NonZeroU32::MIN
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame(json: &str, width: u32, height: u32) -> Option<(u32, u32, u32, u32)> {
+        let meta: RawTextureMeta = simd_json::from_slice(&mut json.as_bytes().to_vec()).unwrap();
+        meta.frame_rect(width.try_into().unwrap(), height.try_into().unwrap())
+    }
+
+    #[test]
+    fn animation_uses_first_listed_frame_in_row_major_order() {
+        for frames in ["[5, 0]", r#"[{"index":5,"time":2}, 0]"#] {
+            let json = format!(r#"{{"animation":{{"width":8,"height":4,"frames":{frames}}}}}"#);
+            assert_eq!(frame(&json, 24, 12), Some((16, 4, 8, 4)));
+        }
+    }
+
+    #[test]
+    fn frame_dimensions_follow_animation_metadata() {
+        assert_eq!(frame("{}", 16, 48), Some((0, 0, 16, 48)));
+        assert_eq!(frame(r#"{"animation":{}}"#, 16, 48), Some((0, 0, 16, 16)));
+        assert_eq!(frame(r#"{"animation":{"width":8}}"#, 16, 48), Some((0, 0, 8, 48)));
+        assert_eq!(frame(r#"{"animation":{"height":12}}"#, 16, 48), Some((0, 0, 16, 12)));
+        assert_eq!(frame(r#"{"animation":{}}"#, 16, 47), None);
+    }
+}

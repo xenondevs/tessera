@@ -375,3 +375,36 @@ fn fill<P: Pass, C: Coverage, const DEPTH: bool>(
         }
     });
 }
+
+#[cfg(test)]
+mod tests {
+    use super::window;
+
+    #[test]
+    fn padded_window_never_drops_an_exactly_covered_sample_on_a_fixed_grid() {
+        // Inputs are exact dyadic fractions. Divisions used to find crossings arent usually
+        for start in -48..=48 {
+            for step in -32..=32 {
+                for n in [1, 7, 33, 127] {
+                    let (lo, hi) = window(start as f32 / 16., step as f32 / 16., n);
+                    for i in 0..n {
+                        if (0..=16).contains(&(start + step * i)) {
+                            assert!((lo..hi).contains(&i), "start={start}/16 step={step}/16 n={n} i={i}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn near_zero_slopes_saturate_without_losing_visible_samples() {
+        for step in [0., -0., f32::MIN_POSITIVE, -f32::MIN_POSITIVE] {
+            assert_eq!(window(0.5, step, 64), (0, 64));
+            for start in [-1., 2.] {
+                let (lo, hi) = window(start, step, 64);
+                assert!(lo >= hi);
+            }
+        }
+    }
+}

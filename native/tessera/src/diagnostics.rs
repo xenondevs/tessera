@@ -126,3 +126,34 @@ impl Diagnostics {
         inner.ordered.is_empty()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deduplication_resets_after_drain() {
+        let diag = Diagnostics::new();
+        for _ in 0..2 {
+            for key in ["a", "a", "b"] {
+                diag.warn_keyed("model", key, || key);
+            }
+            let entries = diag.drain();
+            assert_eq!(entries.len(), 2);
+            assert_eq!(entries[0].message, "a");
+            assert_eq!(entries[1].message, "b");
+            assert!(diag.is_empty());
+        }
+    }
+
+    #[test]
+    fn suppression_resets_after_drain() {
+        let diag = Diagnostics::new();
+        for i in 0..MAX_RECORDED + 3 {
+            diag.error(i, || "error");
+        }
+        assert_eq!(diag.suppressed(), 3);
+        assert_eq!(diag.drain().len(), MAX_RECORDED);
+        assert_eq!(diag.suppressed(), 0);
+    }
+}

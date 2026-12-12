@@ -1,0 +1,12 @@
+{
+  "parent": "test:cube",
+  "textures": {
+    "north": "#pattern",
+    "east": "#pattern",
+    "south": "#pattern",
+    "west": "#pattern",
+    "up": "#pattern",
+    "down": "#pattern",
+    "pattern": "test:corners"
+  }
+}

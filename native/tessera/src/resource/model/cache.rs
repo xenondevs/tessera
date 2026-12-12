@@ -36,7 +36,7 @@ pub struct ModelCache {
 impl ModelCache {
     pub fn new() -> Self {
         let unresolved = FastDashMap::default();
-        unresolved.insert(ResourceId::new_const("minecraft", "builtin/generated"), generated_item());
+        unresolved.insert(ResourceId::from_static("minecraft", "builtin/generated"), generated_item());
         Self { unresolved, resolved: FastDashMap::default() }
     }
 

@@ -195,3 +195,42 @@ fn scan<V: Fn(u128) -> u128>(bytes: &[u8], stride: usize, unit: usize, visible: 
         max_y: bottom as u32,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::Rgba;
+
+    #[test]
+    fn alpha_bounds_match_scalar_scan() {
+        for width in 1..=35 {
+            for height in [1, 2, 5, 17] {
+                let mut image = RgbaImage::from_pixel(width, height, Rgba([255, 127, 1, 0]));
+                assert_eq!(find_bounds(&image), None);
+                for i in 0..width {
+                    let x = (i * 7 + 1) % width;
+                    let y = (i * 3 + 2) % height;
+                    image[(x, y)][3] = 1;
+                    let mut b = Bounds { min_x: x, max_x: x, min_y: y, max_y: y };
+                    for (x, y, _) in image.enumerate_pixels().filter(|(_, _, p)| p[3] != 0) {
+                        b.min_x = b.min_x.min(x);
+                        b.max_x = b.max_x.max(x);
+                        b.min_y = b.min_y.min(y);
+                        b.max_y = b.max_y.max(y);
+                    }
+                    assert_eq!(find_bounds(&image), Some(b), "{width}x{height}, step {i}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn png_round_trip_across_palette_threshold() {
+        for n in [1, 2, 3, 16, 17, 255, 256, 257, 513] {
+            let image = RgbaImage::from_fn(n, 3, |x, _| Rgba([x as u8, (x >> 8) as u8, 17, (x % 255 + 1) as u8]));
+            let (png, bounds) = png::encode_with_bounds(&image);
+            assert_eq!(bounds, find_bounds(&image));
+            assert_eq!(image::load_from_memory(&png).unwrap().into_rgba8(), image);
+        }
+    }
+}

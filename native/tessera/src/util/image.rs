@@ -237,3 +237,47 @@ pub fn scale(src: &RgbaImage, width: u32, height: u32) -> Option<RgbaImage> {
 
     replicate().or_else(|| Some(imageops::resize(src, width, height, FilterType::Nearest)))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::Rgba;
+
+    #[test]
+    fn crop_mirror_and_rotate_match_imageops() {
+        // Non-square covers both small transpose and partial 16x16 tiles
+        for (width, height) in [(4, 2), (36, 19)] {
+            let src = RgbaImage::from_fn(width + 3, height + 5, |x, y| Rgba([x as u8, y as u8, 17, 255]));
+            let frame = (2, 3, width, height);
+            for (u0, u1) in [(0.25, 1.0), (1.0, 0.25)] {
+                for (v0, v1) in [(0.0, 1.0), (1.0, 0.0)] {
+                    let mut crop = imageops::crop_imm(&src, 2 + width / 4, 3, width * 3 / 4, height).to_image();
+                    if u0 > u1 {
+                        imageops::flip_horizontal_in_place(&mut crop);
+                    }
+                    if v0 > v1 {
+                        imageops::flip_vertical_in_place(&mut crop);
+                    }
+                    for (rotation, expected) in [
+                        (Quadrant::R0, crop.clone()),
+                        (Quadrant::R90, imageops::rotate90(&crop)),
+                        (Quadrant::R180, imageops::rotate180(&crop)),
+                        (Quadrant::R270, imageops::rotate270(&crop)),
+                    ] {
+                        let actual = transform(&src, frame, (u0, v0), (u1, v1), rotation).unwrap();
+                        assert_eq!(actual, expected, "{rotation:?}, u={u0}, v={v0}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn clipped_texture_windows_distinguish_identity_and_empty() {
+        let src = RgbaImage::from_pixel(8, 8, Rgba([255; 4]));
+        let frame = (0, 0, 8, 8);
+        assert!(transform(&src, frame, (-1., 0.), (1., 2.), Quadrant::R0).is_none());
+        let empty = transform(&src, frame, (1., 0.), (2., 1.), Quadrant::R90).unwrap();
+        assert_eq!(empty, RgbaImage::new(1, 1));
+    }
+}
