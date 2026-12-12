@@ -35,7 +35,7 @@ trait Source {
     type Cursor;
 
     fn cursor(&self, x: i32, y: i32, s: f32, t: f32) -> Self::Cursor;
-    fn step(&self, cursor: &mut Self::Cursor);
+    fn advance(&self, cursor: &mut Self::Cursor, count: usize);
     fn color(&self, cursor: &Self::Cursor) -> u32;
 }
 
@@ -80,9 +80,9 @@ impl<F: Fn(usize) -> u32> Source for TexturedSource<F> {
     }
 
     #[inline(always)]
-    fn step(&self, cursor: &mut Self::Cursor) {
-        cursor[0] += self.per_x[0];
-        cursor[1] += self.per_x[1];
+    fn advance(&self, cursor: &mut Self::Cursor, count: usize) {
+        cursor[0] += self.per_x[0] * count as i64;
+        cursor[1] += self.per_x[1] * count as i64;
     }
 
     fn color(&self, &[u, v]: &Self::Cursor) -> u32 {
@@ -345,47 +345,33 @@ fn fill_branchless<P: Pass, C: Coverage, const DEPTH: bool, T: Copy>(
 fn fill<P: Pass, C: Coverage, const DEPTH: bool>(
     out: &mut Canvas,
     quad: &ScreenQuad,
-    (min_x, min_y, max_x, max_y): (i32, i32, i32, i32),
+    bounds: (i32, i32, i32, i32),
     source: &impl Source,
 ) {
-    let [ds_dx, ds_dy, dt_dx, dt_dy] = quad.inverse;
-    let width = max_x - min_x;
+    let [ds_dx, _, dt_dx, _] = quad.inverse;
 
-    for y in min_y..max_y {
-        let delta_y = y as f32 + 0.5 - quad.origin[1];
-        let base_x = min_x as f32 + 0.5 - quad.origin[0];
-        let (s_lo, s_hi) = window(ds_dx * base_x + ds_dy * delta_y, ds_dx, width);
-        let (t_lo, t_hi) = window(dt_dx * base_x + dt_dy * delta_y, dt_dx, width);
-        let (lo, hi) = (s_lo.max(t_lo), s_hi.min(t_hi));
-        if lo >= hi {
-            continue;
-        }
-
-        let start = min_x + lo;
-        let delta_x = start as f32 + 0.5 - quad.origin[0];
-        let s0 = ds_dx * delta_x + ds_dy * delta_y;
-        let t0 = dt_dx * delta_x + dt_dy * delta_y;
+    // Share endpoint trimming with branchless path. Evaluating s+t at every
+    // interior pixel can punch single-ULP holes in a triangle edge
+    for_each_span::<C>(quad, bounds, |y, start, first, end, s0, t0| {
         let mut cursor = source.cursor(start, y, s0, t0);
-        let row_offset = (y as u32 * out.width) as usize;
-
-        let mut i = 0.0f32;
-        for x in start..min_x + hi {
-            let (s, t) = (s0 + i * ds_dx, t0 + i * dt_dx);
-            i += 1.0;
-            if C::inside(s, t) {
-                let depth = quad.origin_depth + s * quad.depth_gradient[0] + t * quad.depth_gradient[1];
-                let pixel = row_offset + x as usize;
-                if !DEPTH || P::depth_passes(depth, out.depth[pixel]) {
-                    let src = source.color(&cursor);
-                    if P::keep(src) {
-                        if DEPTH && P::WRITES_DEPTH {
-                            out.depth[pixel] = depth;
-                        }
-                        out.color[pixel] = P::compose(src, out.color[pixel])
+        // keep original fixed-point UV origin, even when span was clipped
+        source.advance(&mut cursor, first);
+        let row = (y as u32 * out.width) as usize + start as usize;
+        for i in first..end {
+            let s = s0 + i as i32 as f32 * ds_dx;
+            let t = t0 + i as i32 as f32 * dt_dx;
+            let depth = quad.origin_depth + s * quad.depth_gradient[0] + t * quad.depth_gradient[1];
+            let pixel = row + i;
+            if !DEPTH || P::depth_passes(depth, out.depth[pixel]) {
+                let src = source.color(&cursor);
+                if P::keep(src) {
+                    if DEPTH && P::WRITES_DEPTH {
+                        out.depth[pixel] = depth;
                     }
+                    out.color[pixel] = P::compose(src, out.color[pixel])
                 }
             }
-            source.step(&mut cursor);
+            source.advance(&mut cursor, 1);
         }
-    }
+    });
 }
