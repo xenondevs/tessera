@@ -66,7 +66,7 @@ public class TesseraRenderer implements AutoCloseable {
     private static final int STATUS_OK = 0, STATUS_EMPTY = 1, STATUS_INVALID_REQUEST = 2, STATUS_NO_VARIANT = 3, STATUS_NOT_PRIMED = 4;
     
     private static final FunctionDescriptor RESULT_DESCRIPTOR = FunctionDescriptor.of(
-        JAVA_INT, JAVA_LONG, JAVA_INT, ADDRESS, JAVA_LONG, JAVA_INT, JAVA_INT, ADDRESS, ADDRESS
+        JAVA_INT, JAVA_LONG, JAVA_INT, ADDRESS, JAVA_LONG, JAVA_LONG, JAVA_INT, JAVA_INT, ADDRESS, ADDRESS
     );
     private static final StructLayout BOUNDS = MemoryLayout.structLayout(
         JAVA_INT.withName("minX"), JAVA_INT.withName("maxX"), JAVA_INT.withName("minY"), JAVA_INT.withName("maxY")
@@ -80,7 +80,7 @@ public class TesseraRenderer implements AutoCloseable {
                 "onResult",
                 MethodType.methodType(
                     int.class, long.class, int.class, MemorySegment.class,
-                    long.class, int.class, int.class, MemorySegment.class, MemorySegment.class
+                    long.class, long.class, int.class, int.class, MemorySegment.class, MemorySegment.class
                 )
             );
         } catch (NoSuchMethodException | IllegalAccessException ex) {
@@ -127,26 +127,61 @@ public class TesseraRenderer implements AutoCloseable {
         rethrowPackErrors(true);
     }
     
-    public List<RenderResult> render(List<? extends RenderRequest> requests) throws Throwable {
+    /**
+     * Returns results in request order. The batch can outlive this renderer and be used
+     * across threads. Close it once all readers have finished.
+     * <pre>{@code
+     * try (var results = renderer.render(requests)) {
+     *     if (results.getFirst() instanceof RenderResult.Png png)
+     *         png.writeTo(path);
+     * }
+     * }</pre>
+     * Use {@link #render(List, Arena)} to manage the output lifetime yourself.
+     */
+    public RenderBatch render(List<? extends RenderRequest> requests) throws Throwable {
+        var arena = Arena.ofShared();
+        try {
+            return new RenderBatch(render(requests, arena), arena);
+        } catch (Throwable failure) {
+            arena.close();
+            throw failure;
+        }
+    }
+
+    /**
+     * Renders a batch of requests.
+     * <p>
+     * The image data of {@link RenderResult.Pixels} and {@link RenderResult.Png} results is native memory owned by
+     * {@code arena}: it stays valid until the arena is closed, which frees it. Pass {@link Arena#ofAuto()} to leave
+     * freeing to the garbage collector, but note that it only sees the small result objects, so a lot of native
+     * memory can pile up before it runs. A confined arena must be owned by the calling thread.
+     *
+     * @param requests the requests to render
+     * @param arena    the arena the result data is attached to
+     * @return one result per request, in request order
+     */
+    public List<RenderResult> render(List<? extends RenderRequest> requests, Arena arena) throws Throwable {
+        if (!arena.scope().isAlive())
+            throw new IllegalStateException("Arena is already closed");
         if (requests.isEmpty()) {
             if (closed.get())
                 throw new IllegalStateException("Renderer is closed");
             return List.of();
         }
-        
-        var batch = new Batch(requests);
+
+        var batch = new Batch(requests, arena);
         int status;
         var readLock = lock.readLock();
         readLock.lock();
         try {
             if (closed.get())
                 throw new IllegalStateException("Renderer is closed");
-            try (var arena = Arena.ofConfined()) {
-                var array = arena.allocate(REQUEST, requests.size());
+            try (var scratch = Arena.ofConfined()) {
+                var array = scratch.allocate(REQUEST, requests.size());
                 for (int i = 0; i < requests.size(); ++i) {
-                    write(array.asSlice(i * REQUEST.byteSize(), REQUEST), requests.get(i), arena);
+                    write(array.asSlice(i * REQUEST.byteSize(), REQUEST), requests.get(i), scratch);
                 }
-                var onResult = LINKER.upcallStub(ON_RESULT.bindTo(batch), RESULT_DESCRIPTOR, arena);
+                var onResult = LINKER.upcallStub(ON_RESULT.bindTo(batch), RESULT_DESCRIPTOR, scratch);
                 status = (int) RENDER.invokeExact(handle, array, (long) requests.size(), onResult);
             }
         } finally {
@@ -266,16 +301,18 @@ public class TesseraRenderer implements AutoCloseable {
     private static final class Batch {
         
         final List<? extends RenderRequest> requests;
+        final Arena arena;
         final RenderResult[] results;
         @Nullable Throwable failure;
-        
-        Batch(List<? extends RenderRequest> requests) {
+
+        Batch(List<? extends RenderRequest> requests, Arena arena) {
             this.requests = requests;
+            this.arena = arena;
             results = new RenderResult[requests.size()];
         }
         
         int onResult(
-            long index, int status, MemorySegment image, long imageLen,
+            long index, int status, MemorySegment image, long imageLen, long imageCapacity,
             int width, int height, MemorySegment bounds, MemorySegment error
         ) {
             try {
@@ -285,7 +322,8 @@ public class TesseraRenderer implements AutoCloseable {
                         return 0;
                     }
                     case STATUS_OK -> {
-                        var data = image.reinterpret(imageLen).toArray(JAVA_BYTE);
+                        // adopt first so nothing below can leak the buffer
+                        var data = adopt(image, imageLen, imageCapacity, arena);
                         results[(int) index] = switch (requests.get((int) index).format()) {
                             case RGBA -> new RenderResult.Pixels(data, width, height, readBounds(bounds));
                             case PNG -> new RenderResult.Png(data, readBounds(bounds));
@@ -310,6 +348,21 @@ public class TesseraRenderer implements AutoCloseable {
             }
         }
         
+        /**
+         * Takes ownership of a native result buffer, which is freed when {@code arena} closes.
+         */
+        private static MemorySegment adopt(MemorySegment image, long len, long capacity, Arena arena) {
+            MemorySegment owned;
+            try {
+                // an automatic arena only closes once unreachable, so the cleanup must not capture the segment
+                owned = image.reinterpret(len, arena, seg -> TesseraNative.freeBuffer(seg, capacity));
+            } catch (Throwable ex) {
+                TesseraNative.freeBuffer(image, capacity);
+                throw ex;
+            }
+            return owned.asReadOnly();
+        }
+
         private static RenderResult.@Nullable Bounds readBounds(MemorySegment bounds) {
             if (bounds.equals(MemorySegment.NULL))
                 return null;

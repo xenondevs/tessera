@@ -1,12 +1,14 @@
 use crate::ffi::{guard, upcall};
 use crate::renderer::NativeRenderer;
 use std::ffi::{CString, c_char};
+use std::mem::{self, ManuallyDrop};
 use std::sync::Arc;
 use std::{panic, ptr, slice};
 use tessera::encode::{self, Bounds};
 use tessera::resource::ResourceId;
 use tessera::resource::model::DisplayContext;
-use tessera::scene::{Camera, FlatResolution, Framing, RenderError, RenderOptions};
+use tessera::scene::{Camera, FlatResolution, Framing, RenderError, RenderOptions, Renderer};
+use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
 #[repr(C)]
@@ -66,11 +68,14 @@ const STATUS_INVALID_REQUEST: i32 = 2;
 const STATUS_NO_VARIANT: i32 = 3;
 const STATUS_NOT_PRIMED: i32 = 4;
 
+/// Called once per request, always from the thread that called [`tessera_render_v2`]. On [`STATUS_OK`] the
+/// callee takes ownership of `image` and must release it exactly once with [`tessera_free_buffer`]
 type ResultFn = unsafe extern "C" fn(
     index: usize,
     status: i32,
-    image: *const u8,
+    image: *mut u8,
     image_len: usize,
+    image_capacity: usize,
     width: u32,
     height: u32,
     bounds: *const Bounds,
@@ -183,8 +188,11 @@ impl RenderRequest {
     }
 }
 
+/// Upper bound on requests per task. Batching keeps task spawn and completion overhead off per-request path
+const MAX_CHUNK: usize = 8;
+
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tessera_render(
+pub unsafe extern "C" fn tessera_render_v2(
     renderer: *const NativeRenderer,
     requests: *const RenderRequest,
     count: usize,
@@ -197,17 +205,46 @@ pub unsafe extern "C" fn tessera_render(
         bounds: Option<Bounds>,
     }
 
+    type Outcome = (usize, Result<Rendered, Failure>);
+
+    async fn render(renderer: &Renderer, index: usize, req: Request, options: OutputOptions) -> Outcome {
+        let OutputOptions { render, encode: wants_encode } = options;
+        let image = match req {
+            Request::Item { id, flat } => renderer.render_item(&id, render, flat).await,
+            Request::Model(id) => renderer.render_model(&id, render).await,
+            Request::BlockState { id, props } => renderer.render_blockstate(&id, &props, render).await,
+        };
+
+        let image = match image {
+            Ok(img) => img,
+            Err(err) => return (index, Err(Failure::from(err))),
+        };
+
+        let (width, height) = image.dimensions();
+        let (data, bounds) = if wants_encode {
+            encode::png::encode_with_bounds(&image)
+        } else {
+            let bounds = encode::find_bounds(&image);
+            (image.into_raw(), bounds)
+        };
+
+        (index, Ok(Rendered { data, width, height, bounds }))
+    }
+
     fn deliver(on_result: ResultFn, index: usize, result: Result<Rendered, Failure>) -> i32 {
         // SAFETY: stub lives in the jvm renderer arena which is valid during this run
         match result {
             Ok(Rendered { data, width, height, bounds }) => {
                 let bounds = bounds.as_ref().map_or(ptr::null(), ptr::from_ref);
+                // jvm owns the buffer from here on and releases it through tessera_free_buffer
+                let mut data = ManuallyDrop::new(data);
                 upcall(|| unsafe {
                     on_result(
                         index,
                         STATUS_OK,
-                        data.as_ptr(),
+                        data.as_mut_ptr(),
                         data.len(),
+                        data.capacity(),
                         width,
                         height,
                         bounds,
@@ -216,11 +253,11 @@ pub unsafe extern "C" fn tessera_render(
                 })
             }
             Err(Failure { status: STATUS_EMPTY, .. }) => {
-                upcall(|| unsafe { on_result(index, STATUS_EMPTY, ptr::null(), 0, 0, 0, ptr::null(), ptr::null()) })
+                upcall(|| unsafe { on_result(index, STATUS_EMPTY, ptr::null_mut(), 0, 0, 0, 0, ptr::null(), ptr::null()) })
             }
             Err(Failure { status, message }) => {
                 let msg = CString::new(message.replace('\0', "\\0")).expect("\\0 was just replaced");
-                upcall(|| unsafe { on_result(index, status, ptr::null(), 0, 0, 0, ptr::null(), msg.as_ptr()) })
+                upcall(|| unsafe { on_result(index, status, ptr::null_mut(), 0, 0, 0, 0, ptr::null(), msg.as_ptr()) })
             }
         }
     }
@@ -231,36 +268,35 @@ pub unsafe extern "C" fn tessera_render(
         // SAFETY: Java passes an arena array of count requests that stays alive for this call
         let requests = unsafe { slice::from_raw_parts(requests, count) };
 
+        let workers = renderer.runtime.metrics().num_workers();
+        let chunk_size = (count / (workers * 4)).clamp(1, MAX_CHUNK);
+
         renderer.runtime.block_on(async {
+            // results stream through the channel so they can be delivered while later chunks render.
+            let (tx, mut rx) = mpsc::unbounded_channel::<Outcome>();
             let mut tasks = JoinSet::new();
+            let mut spawn = |chunk: Vec<(usize, Request, OutputOptions)>| {
+                let renderer = Arc::clone(&renderer.inner);
+                let tx = tx.clone();
+                tasks.spawn(async move {
+                    for (index, req, options) in chunk {
+                        // the receiver is only gone once the caller aborted the batch
+                        if tx.send(render(&renderer, index, req, options).await).is_err() {
+                            return;
+                        }
+                    }
+                });
+            };
+
+            let mut chunk = Vec::with_capacity(chunk_size);
             for (index, req) in requests.iter().enumerate() {
                 // SAFETY: JVM passes strings encoded to utf-8 via Arena::allocateFrom
                 match unsafe { req.decode() } {
-                    Ok((req, output_options)) => {
-                        let OutputOptions { render, encode: wants_encode } = output_options;
-                        let renderer = Arc::clone(&renderer.inner);
-                        tasks.spawn(async move {
-                            let image = match req {
-                                Request::Item { id, flat } => renderer.render_item(&id, render, flat).await,
-                                Request::Model(id) => renderer.render_model(&id, render).await,
-                                Request::BlockState { id, props } => renderer.render_blockstate(&id, &props, render).await,
-                            };
-
-                            let image = match image {
-                                Ok(img) => img,
-                                Err(err) => return (index, Err(Failure::from(err))),
-                            };
-
-                            let (width, height) = image.dimensions();
-                            let (data, bounds) = if wants_encode {
-                                encode::png::encode_with_bounds(&image)
-                            } else {
-                                let bounds = encode::find_bounds(&image);
-                                (image.into_raw(), bounds)
-                            };
-
-                            (index, Ok(Rendered { data, width, height, bounds }))
-                        });
+                    Ok((req, options)) => {
+                        chunk.push((index, req, options));
+                        if chunk.len() == chunk_size {
+                            spawn(mem::replace(&mut chunk, Vec::with_capacity(chunk_size)));
+                        }
                     }
                     Err(msg) => {
                         if deliver(on_result, index, Err(Failure::invalid_request(msg))) != 0 {
@@ -269,13 +305,31 @@ pub unsafe extern "C" fn tessera_render(
                     }
                 }
             }
-            while let Some(joined) = tasks.join_next().await {
-                let (index, res) = joined.unwrap_or_else(|err| panic::resume_unwind(err.into_panic()));
+            if !chunk.is_empty() {
+                spawn(chunk);
+            }
+            drop(spawn);
+            // the channel closes once every task has finished or panicked
+            drop(tx);
+
+            while let Some((index, res)) = rx.recv().await {
                 if deliver(on_result, index, res) != 0 {
                     return 1; // drops tasks and aborts whatever is left
+                }
+            }
+            while let Some(joined) = tasks.join_next().await {
+                if let Err(err) = joined {
+                    panic::resume_unwind(err.into_panic());
                 }
             }
             0
         })
     })
+}
+
+/// Frees a buffer handed to the JVM by [`tessera_render_v2`]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tessera_free_buffer(ptr: *mut u8, capacity: usize) {
+    // SAFETY: ptr and capacity come from a Vec<u8> that deliver gave up, and the JVM frees each buffer once
+    drop(unsafe { Vec::from_raw_parts(ptr, 0, capacity) });
 }
